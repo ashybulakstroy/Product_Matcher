@@ -115,10 +115,14 @@ class ReceiptPipeline:
                 if phase and phase!=getattr(job,'last_ocr_phase',None):
                     job.last_ocr_phase=phase
                     job.publish('message',title=phase)
+            def capture_grid(*source):
+                job.table_source = source
+            progress.capture_grid = capture_grid
             receipt = self.cache.run(recognize, (job.directory/'upload.bin').read_bytes(),
                                      progress, job.id, fresh=getattr(job, 'fresh', False))
             job.check_cancelled()
-            for key, title in [('original','Исходный чек'), ('rectified','Выпрямленная таблица')]:
+            receipt.pop('rectified', None)
+            for key, title in [('original','Исходный чек')]:
                 receipt.pop(key, None)
                 file = job.directory / (key+'.png')
                 if not file.exists():
@@ -136,24 +140,17 @@ class ReceiptPipeline:
             if mesh.exists():
                 with np.load(mesh) as z:
                     grid=z['cells']
+                    amount=z['amount']
                 bounds=grid[0]
                 for asset in job.artifacts:
                     if asset['key']=='original':
+                        if len(amount) and receipt['geometry'].get('total_state')=='boxed_candidate':
+                            asset['totalBox']=amount.tolist()
                         asset['cells']=[dict(row=r['row_id'],role=k,kind=r['kind'],box=grid[r['row_id'],i].tolist())
                             for r in rows if r['row_id']<len(grid)
                             for k,i in receipt['geometry']['columns'].items() if i<grid.shape[1]]
             header_future=self.headers.submit(self.read_header,job,bounds,receipt.get('header_text'))
             for asset in job.artifacts:
-                if asset['key']=='rectified':
-                    asset['cells']=[]
-                    for r in rows:
-                        for field,cell in r['cells'].items():
-                            box=cell.get('bbox')
-                            if not box or len(box)!=4 or not isinstance(box[0],(int,float)):
-                                continue
-                            x,y,u,v=box
-                            asset['cells'].append(dict(row=r['row_id'],role=field,kind=r['kind'],
-                                box=[[x,y],[u,y],[u,v],[x,v]]))
                 job.publish('artifact',artifact=asset)
             for row in rows:
                 row['stage']='ocr'

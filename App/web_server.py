@@ -26,6 +26,7 @@ from App.exchange import (ExchangeConflict, ExchangeError, ExchangeNotFound, Exc
                           contract, task_document)
 from App.exchange import multipart
 from App.workspace import ReceiptPipeline
+from App.grid import table_preview
 from App.config import output_directory
 # OCR_PROFILING_FASTPATH_V1: authorize per-job profiling artifact
 from App.ocr.receipt_editing import apply_edit, save_receipt, update_receipt
@@ -36,7 +37,7 @@ STATIC = Path(__file__).parent / "web"
 JOB_ID = re.compile(r"^[a-f0-9]{32}$")
 DOWNLOADS = {"receipt.json", "receipt.csv", "ocr_rectified.txt", "ocr_rectified.json", "ocr_header.json",
              "layout.json", "rectification.json", "rectification_map.npz", "quantity_cells.json", "numeric_split.json", "row_split.json", "upload.bin"}
-DOWNLOADS.add("performance_profile.json")
+DOWNLOADS.update(("performance_profile.json","table.jpg"))
 
 
 class JobCancelled(Exception):
@@ -199,6 +200,10 @@ class JobStore:
                             elapsed_ms=0, progress=100)
                 job.publish("complete", result=result, progress=100, title="Электронный чек готов")
             if self.pipeline.collector and result.get('job_id') == job.id:
+                try:
+                    table_preview.schedule(job)
+                except Exception:
+                    logging.exception("Preview scheduling failed")
                 job.training_trace = self.pipeline.collector.submit(job.id)
         except JobCancelled:
             pass  # Cancellation status and terminal SSE event already published.
@@ -213,6 +218,7 @@ class JobStore:
                 job.publish("error", title=job.error, progress=job.progress)
                 traceback.print_exc()
         finally:
+            vars(job).pop("table_source", None)
             job.persist()
 
     def get(self, job_id):
@@ -723,7 +729,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 with store.lock:
                     jobs = sorted(store.jobs.values(), key=lambda job:job.created_at, reverse=True)[:12]
                 return self.send_json([dict(id=job.id, filename=job.filename, status=job.status) for job in jobs])
-            route = re.fullmatch(r"/api/jobs/([a-f0-9]{32})(?:/(events|files/[^/]+|invoice|invoice\.pdf|training|early|cell-preview))?", path)
+            route = re.fullmatch(r"/api/jobs/([a-f0-9]{32})(?:/(events|files/[^/]+|invoice|invoice\.pdf|training|early|table-preview|cell-preview))?", path)
             if not route:
                 return self.send_json(dict(error="Адрес не найден"), 404)
             job = store.get(route[1])
@@ -734,6 +740,8 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 return self.send_json(job.public())
             if suffix == "events":
                 return self.events(job, parts.query)
+            if suffix == 'table-preview':
+                return self.send_json(table_preview.snapshot(job))
             if suffix == 'training':
                 trace = getattr(job, 'training_trace', None)
                 if trace:

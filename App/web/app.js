@@ -12,6 +12,27 @@ const stepKeys = ['geometry','ocr','layout','matching'];
 function productLabel(count){const n=count%100;return count+' '+(n>=11&&n<=14?'товаров':count%10===1?'товар':count%10>=2&&count%10<=4?'товара':'товаров');}
 function node(tag, className='', text=''){const element=document.createElement(tag);element.className=className;if(text!==undefined)element.textContent=text;return element;}
 function icon(id){const svg=document.createElementNS(SVG_NS,'svg');const use=document.createElementNS(SVG_NS,'use');use.setAttribute('href','#i-'+id);svg.append(use);return svg;}
+function setProcessingId(id){
+  state.job=id;
+  $('processing-id').textContent=id||'';
+  $('job-reference').hidden=!id;
+}
+$('copy-job-id').addEventListener('click',async()=>{
+  const id=state.job;
+  if(!id)return;
+  try{
+    await navigator.clipboard.writeText(id);
+    toast('ID задания скопирован');
+  }catch{
+    if(state.job!==id)return;
+    const selection=window.getSelection();
+    selection.selectAllChildren($('processing-id'));
+    let copied=false;
+    try{copied=document.execCommand('copy');}catch{}
+    if(copied)selection.removeAllRanges();
+    toast(copied?'ID задания скопирован':'ID выделен. Нажмите Ctrl+C для копирования');
+  }
+});
 function toast(message){$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,5000);}
 function setPill(text, kind){$('result-state').textContent=text;$('result-state').className='pill '+kind;}
 function setProgress(value){const progress=Math.max(0,Math.min(100,value));$('progress-fill').style.width=progress+'%';$('progress-label').textContent=progress+'%';document.querySelector('[role=progressbar]').setAttribute('aria-valuenow',progress);}
@@ -68,10 +89,8 @@ function needsMatchReview(row){
 function syncTotalHighlight(asset){
   let shape=asset.overlay.querySelector('.receipt-total-focus');
   if(!state.totalFocused||!['original','rectified'].includes(asset.key)){shape?.remove();return;}
-  const color=getComputedStyle($('receipt-total')).color;
-  if(!shape)shape=polygon(asset.overlay,[[0,0],[asset.width,0],[asset.width,asset.height],[0,asset.height]],'receipt-total-focus');
-  shape.style.fill=color;
-  shape.style.stroke=color;
+  if(!asset.totalBox){shape?.remove();return;}
+  if(!shape)polygon(asset.overlay,asset.totalBox,'receipt-total-focus');
 }
 function focusReceiptTotal(){
   focusRow(null,true);state.totalFocused=true;
@@ -81,6 +100,11 @@ function drawAsset(asset){
   const svg=asset.overlay;svg.getAnimations({subtree:true}).forEach(animation=>animation.cancel());svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${asset.width} ${asset.height}`);svg.setAttribute('preserveAspectRatio','xMidYMid meet');
   if(asset.contour)polygon(svg,asset.contour,'boundary');
   if(asset.region)polygon(svg,asset.region,'region');
+  if(asset.headerBox){
+    const xs=asset.divisions,y=asset.headerBox[2][1];
+    xs.slice(1).forEach((u,i)=>polygon(svg,[[xs[i],0],[u,0],[u,y],[xs[i],y]],'grid-edge'));
+  }
+  if(asset.totalBox)polygon(svg,asset.totalBox,'grid-edge');
   if(asset.cells?.length){
     asset.cells.filter(cell=>cell.kind!=='total').forEach((cell,index)=>{
       const shape=polygon(svg,cell.box,'cell-box'+(cell.kind==='tax'?' tax':'')+(cell.row===state.selectedRow?' focused':''),(index%30)*.025);
@@ -115,7 +139,7 @@ function drawAsset(asset){
     const title=document.createElementNS(SVG_NS,'title');title.textContent=cell.reason==='ocr_disagreement'?'Число OCR не подтверждено: проверьте по фотографии':(cell.field==='quantity'?'Количество не распознано':'Цена не распознана');shape.append(title);
   }
 }
-function openImage(key){const asset=state.assets.get(key);if(!asset)return;$('dialog-title').textContent=asset.title;$('dialog-image').replaceChildren(asset.stage.cloneNode(true));$('image-dialog').showModal();}
+function openImage(key){const asset=state.assets.get(key);if(!asset)return;$('dialog-title').textContent=asset.title;$('dialog-image').replaceChildren(asset.card.querySelector('.grid-legend').cloneNode(true),asset.stage.cloneNode(true));$('image-dialog').showModal();}
 function focusRecognitionImage(asset){
   if(asset.key!=='rectified'||!state.blob||state.result||
       focusRecognitionImage.token===state.token||!asset.img.complete||!asset.img.naturalWidth)return;
@@ -289,10 +313,10 @@ function addArtifact(data){
   stage.addEventListener('click',()=>openImage(data.key));
   const tools=node('div','image-tools');const dimensions=node('span','',`${data.width} × ${data.height} px`);const expand=node('button','','Рассмотреть');expand.type='button';expand.append(icon('expand'));expand.addEventListener('click',()=>openImage(data.key));tools.append(dimensions,expand);
   card.append(header,stage,tools);
-  const legend=node('div','image-tools',data.key==='original'
-    ? 'Grid Maker · синий — контуры ячеек, серо-синий — НДС, жёлтый — выбранная строка поверх сетки.'
-    : 'Grid Maker · синий — вырезы OCR, серо-синий — НДС, жёлтый — выбранная строка поверх сетки. Красный — требуется проверка.');
-  card.append(legend);$('image-list').append(card);
+  const legend=node('div','image-tools grid-legend',data.key==='original'
+    ? 'Grid Maker · синий — границы ячеек на фото, жёлтый — выбранная строка поверх сетки.'
+    : 'Grid Maker · синий — выпрямленная сетка, жёлтый — выбранная строка поверх сетки. Красный — требуется проверка.');
+  card.insertBefore(legend,stage);$('image-list').append(card);
   const order=['original','header','crop','rectified'];
   [...$('image-list').children].sort((a,b)=>order.indexOf(a.dataset.key)-order.indexOf(b.dataset.key)).forEach(item=>$('image-list').append(item));
   asset={...data,card,heading,subtitle,stage,img,overlay,dimensions};state.assets.set(data.key,asset);drawAsset(asset);window.ReceiptUploadGate?.asset(data.key);
@@ -500,7 +524,8 @@ function reset(){
   renderMath.previousStatus=null;clearTimeout(showMathSuccess.timer);document.querySelector('.math-success-flash')?.remove();
   stopTransferFlow();
   document.querySelectorAll('.receipt-transfer').forEach(card=>card.remove());
-  state.token++;state.stream?.close();state.stream=null;state.job=null;state.assets.clear();state.rows.clear();state.result=null;state.completed.clear();state.activePhase=null;state.selectedRow=null;state.reviewOnly=false;resetWebProgress();
+  $('grid-profile').hidden=true;
+  state.token++;state.stream?.close();state.stream=null;setProcessingId(null);state.assets.clear();state.rows.clear();state.result=null;state.completed.clear();state.activePhase=null;state.selectedRow=null;state.reviewOnly=false;resetWebProgress();
   if(state.blob){URL.revokeObjectURL(state.blob);state.blob=null;}
   $('receipt-math-alert').hidden=true;
   state.totalFocused=false;state.editingRow=null;state.selectedCatalog=null;state.searchToken++;$('editor-panel').hidden=true;$('editor-panel').open=false;$('math-panel').hidden=true;$('receipt-errors').hidden=true;$('receipt-error-reasons').replaceChildren();
@@ -566,8 +591,40 @@ function finish(result){
   $('receipt-total').textContent=result.calculation?formatMoney(result.calculation.computed_total):result.total||'Не прочитан';$('receipt-meta').textContent=result.finalized?'Проверено пользователем · итог совпадает с фотографией':'Черновик · исходный OCR сохранён отдельно';
   renderMath();setupEditor();showReceiptMathWarning(result,previous);
   showGridProfile(result);
+  showStraightTable(result);
   $('download-json').href=result.downloads.json;$('download-csv').href=result.downloads.csv;$('exports').hidden=false;$('raw-text').textContent=result.raw_text;
   if(result.warnings?.length){$('geometry-note').hidden=false;$('geometry-note').textContent=result.warnings.some(w=>w.includes('не удалось'))?result.warnings.join(' · '):'Граница таблицы содержит неоднозначные участки. Проверьте результат выпрямления по исходному фото.';}
+}
+async function showStraightTable(result){
+  const token=state.token,log=$('table-timing');
+  log.textContent='Выпрямление таблицы · фоновая обработка…';
+  try{
+    for(let i=0;i<60;i++){
+      const response=await fetch('/api/jobs/'+result.job_id+'/table-preview',{cache:'no-store'});
+      if(!response.ok)throw Error('preview');
+      const info=await response.json();
+      if(token!==state.token||state.result!==result)return;
+      if(info.status==='pending'){
+        await new Promise(resolve=>setTimeout(resolve,Math.min(500,25*(i+1))));
+        continue;
+      }
+      if(info.status!=='done')throw Error('preview');
+      log.textContent='Выпрямление после OCR · '+info.wall_ms+' мс · CPU потока '+info.thread_cpu_ms+' мс'+(info.restored?' · сетка из файла':'');
+      if(state.assets.get('rectified')?.url===info.asset.url)return;
+      addArtifact(info.asset);
+      const asset=state.assets.get('rectified');
+      state.numericOverlay=numericProblemCells(result);
+      drawAsset(asset);
+      await asset.img.decode();
+      if(token!==state.token||state.result!==result)return;
+      const panel=$('input-scroll');
+      panel.scrollTop+=asset.card.getBoundingClientRect().top-panel.getBoundingClientRect().top-12;
+      return;
+    }
+    throw Error('timeout');
+  }catch{
+    if(token===state.token&&state.result===result)log.textContent='Выпрямленная таблица недоступна. Исходное фото сохранено.';
+  }
 }
 function showGridProfile(result){
   const ms=x=>x==null?'—':Number(x).toFixed(1)+' мс';
@@ -657,7 +714,7 @@ async function upload(file){
       void cancelRemoteJob(job.job_id||job.id).catch(error=>console.error('Отмена предыдущей загрузки:',error));
       return;
     }
-    state.job=job.job_id||job.id;if(TASK)updateTaskBadge(job);window.ReceiptUploadGate?.accepted(token);try{localStorage.setItem('receipt-last-job',state.job);}catch{}listen(state.job,token);
+    setProcessingId(job.job_id||job.id);if(TASK)updateTaskBadge(job);window.ReceiptUploadGate?.accepted(token);try{localStorage.setItem('receipt-last-job',state.job);}catch{}listen(state.job,token);
   }catch(error){if(token===state.token)showError(error.message||'Не удалось связаться с сервером');}
   finally{if(state.pendingUpload===request)state.pendingUpload=null;}
 }
@@ -753,13 +810,11 @@ async function restoreTask(){
 async function loadJob(id,token){
   try{
     const response=await fetch(`/api/jobs/${id}`);if(!response.ok)return;const job=await response.json();if(token!==state.token)return;
-    state.job=id;window.ReceiptUploadGate?.restored(job);$('drop-zone').hidden=true;$('empty-result').hidden=true;
-    job.artifacts.forEach(artifact=>{addArtifact(artifact);updateProgressPreview(artifact);});for(const event of job.events||[])if(event.type==='stage'){state.lastEventId=Math.max(state.lastEventId,event.id||0);renderWebProgress(event);}setProgress(job.progress);
+    setProcessingId(id);window.ReceiptUploadGate?.restored(job);$('drop-zone').hidden=true;$('empty-result').hidden=true;
+    job.artifacts.filter(a=>a.key!=='rectified').forEach(artifact=>{addArtifact(artifact);updateProgressPreview(artifact);});for(const event of job.events||[])if(event.type==='stage'){state.lastEventId=Math.max(state.lastEventId,event.id||0);renderWebProgress(event);}setProgress(job.progress);
     if(job.status==='done'){
       finish(job.result);
       logEvent('Восстановлен сохранённый результат: '+job.filename);
-      const layoutResponse=await fetch(`/api/jobs/${id}/files/layout.json`);
-      if(layoutResponse.ok&&token===state.token){const data=await layoutResponse.json();const asset=state.assets.get('rectified');if(asset){asset.cells=data.cells;drawAsset(asset);}}
     }else if(job.status==='failed'||job.status==='cancelled')showError(job.error||'Обработка отменена');else{$('cancel-receipt').hidden=false;window.OcrActivity?.start();$('process-card').classList.add('busy');setPill('Обработка','processing');listen(id,token);}
   }catch{}
 }

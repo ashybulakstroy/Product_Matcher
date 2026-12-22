@@ -367,6 +367,11 @@ def _process_route_body(data, profile, job_dir, rectify):
     from .grid.web_adapter import build
     image, rect, overlay, geometry = build(image, rectify)
     training_mesh = geometry.pop('_training_mesh', None)
+    capture = getattr(profile.publish, 'capture_grid', None)
+    if capture is not None and training_mesh is not None:
+        mapping = rect.info.get('cell_mesh', rect)
+        capture(image, mapping.map_x, mapping.map_y, mapping.xs, mapping.ys,
+                rect.info.get('amount_polygon'))
     profile.phase('Подготовка OCR и чтение ячеек')
     rows, numeric_issues = [], []
     xs, ys = list(map(round, rect.xs)), list(map(round, rect.ys))

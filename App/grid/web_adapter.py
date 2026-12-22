@@ -67,6 +67,17 @@ def _mapping(cells, xs, ys):
     return xy
 
 
+def mesh_coordinates(cells,w,h):
+    horizontal = [Curve(p.reshape(-1,2),0,w) for p in [*cells[:,:,:9],cells[-1,:,16:25]]]
+    vertical = [Curve(p.reshape(-1,2),1,h) for p in [cells[:,0,[0,31,30,29,28,27,26,25,24]],*cells[:,:,8:17].swapaxes(0,1)]]
+    vx,hy = [np.rint([r.position for r in rules]).astype(int) for rules in (vertical,horizontal)]
+    if min(np.diff(vx)) < 6 or min(np.diff(hy)) < 6:
+        raise ValueError('Слишком узкие ячейки сетки')
+    xs,ys = vx-vx[0],hy-hy[0]
+    xy = _mapping(cells,xs,ys)
+    return xs,ys,xy,vertical,horizontal,vx,hy
+
+
 def build(image, rectify):
     solve, detector, seg, fallback = runtime()
     result = solve(image, detector, seg, missing_table_fallback=fallback)
@@ -84,13 +95,7 @@ def build(image, rectify):
         image = np.rot90(image)
     image = np.ascontiguousarray(image)
     h,w = image.shape[:2]
-    horizontal = [Curve(p.reshape(-1,2),0,w) for p in [*cells[:,:,:9],cells[-1,:,16:25]]]
-    vertical = [Curve(p.reshape(-1,2),1,h) for p in [cells[:,0,[0,31,30,29,28,27,26,25,24]],*cells[:,:,8:17].swapaxes(0,1)]]
-    vx,hy = [np.rint([r.position for r in rules]).astype(int) for rules in (vertical,horizontal)]
-    if min(np.diff(vx)) < 6 or min(np.diff(hy)) < 6:
-        raise ValueError('Слишком узкие ячейки сетки')
-    xs,ys = vx-vx[0],hy-hy[0]
-    xy = _mapping(cells,xs,ys)
+    xs,ys,xy,vertical,horizontal,vx,hy = mesh_coordinates(cells,w,h)
     info = dict(source_grid=dict(vertical=vertical,horizontal=horizontal),source_shape=image.shape,
                 amount_polygon=amount if result['total_row']['state']=='boxed_candidate' else None)
     mapping = Result('grid_mesh',None,xy[:,:,0].copy(),xy[:,:,1].copy(),xs.tolist(),ys.tolist(),info)
