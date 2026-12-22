@@ -1,0 +1,39 @@
+﻿<title>Границы сетки · 3 чека</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{background:#eef2f5;color:#182b3a;font:16px/1.5 system-ui;margin:3% auto;padding:0 16px;max-width:1140px}
+article{background:white;padding:20px;border-radius:16px;margin:24px 0}section{display:grid;grid-template-columns:34% 1fr;gap:22px}
+canvas{width:100%;display:block}button,a{display:inline-block;padding:8px 14px;border:1px solid #b0c1ce;background:white;color:#18436a;border-radius:8px;cursor:pointer;font:inherit;margin:3px}
+button.active{color:white;background:#183a54}small{display:block;font-size:14px;margin:8px 0 14px}h2,h3{margin:8px 0}
+@media(max-width:720px){section{display:flex;flex-direction:column-reverse}}
+</style><body><h1>Где расходятся границы ячеек</h1>
+<p>Максимальная разница по одной оси в пикселях исходного фото. Нумерация строк сетки включает шапку. Для каждого чека можно скрыть любую сетку.</p>
+<nav></nav><main></main>
+<script>
+const captions={55:'Верхний правый угол шапки «Бағасы»',10:'Между товарами 4 и 5, на границе номера и названия',43:'Левый край таблицы между товарами 12 и 13'}
+for(const r of data){
+ const label='№'+r.id+' · '+r.delta.toFixed(2).replace('.',',')+' пкс по '+r.axis
+ document.querySelector('nav').innerHTML+='<a href="#r'+r.id+'">'+label+'</a>'
+ const el=document.createElement('article');el.id='r'+r.id;document.querySelector('main').append(el)
+ const legend='<small><b style="color:#0053cc">━━ Синий</b> · текущая сетка PicoDet + U-Net<br><b style="color:#b40043">┅┅ Малиновый</b> · границы FastestDet + U-Net '+r.size+' без PicoDet<br>Линии могут перекрываться. Кружки отмечают сравниваемые углы.</small>'
+ el.innerHTML='<h2>'+label+'</h2><h3>'+captions[r.id]+'</h3><p>Строка '+r.row+' из '+r.rows+' · столбец '+r.col+'</p><div></div><section><aside><h3>Весь чек</h3>'+legend+'<canvas></canvas></aside><aside><h3>Увеличенный участок</h3>'+legend+'<canvas></canvas><p>Координаты угла (X, Y)<br>Текущая сетка · '+r.p.map(x=>x.toFixed(2)).join(' / ')+'<br>Прямой U-Net · '+r.q.map(x=>x.toFixed(2)).join(' / ')+'</p></aside></section>'
+ const im=new Image();let mode=0
+ function draw(){
+ if(!im.naturalWidth)return
+ el.querySelectorAll('button').forEach((b,i)=>b.classList.toggle('active',i===mode))
+ el.querySelectorAll('canvas').forEach((cv,z)=>{
+ const c=cv.getContext('2d'), s=z?6:2
+ cv.width=z?1320:im.width*s;cv.height=z?768:im.height*s
+ c.scale(s,s);if(z)c.translate(110-r.x,64-r.y)
+ c.drawImage(im,0,0)
+ for(const [k,polys,point,color] of [[1,r.a,r.p,'#005cff'],[2,r.b,r.q,'#e00051']]){
+ if(mode&&mode!==k)continue
+ c.strokeStyle=color;c.lineWidth=z?.6:1.65;c.setLineDash(k===2?[3,2]:[])
+ c.beginPath();for(const poly of polys){c.moveTo(...poly[0]);for(const v of poly.slice(1))c.lineTo(...v);c.closePath()}c.stroke()
+ c.setLineDash([]);c.beginPath();c.arc(...point,z?1.6:13,0,2*Math.PI);c.stroke()
+ }
+ })
+ }
+ ;['Обе сетки','Текущая','Прямой U-Net','Исходное фото'].forEach((name,i)=>{const b=document.createElement('button');b.textContent=name;b.onclick=()=>{mode=i;draw()};el.querySelector('div').append(b)})
+ im.onload=draw;im.src='data:image/png;base64,'+r.photo
+}
+</script></body>

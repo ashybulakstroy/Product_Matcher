@@ -1,0 +1,21 @@
+"""Self-contained visual comparison of three fitted-curve experiments."""
+import base64,html,json,os
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent.parent
+TEMP=Path(os.environ['TEMP'])/'grid_curve_repairs'
+OUT=ROOT/'reports/качество_сетки_проверка_кривых.html'
+d=json.loads((ROOT/'reports/проверка_качества_кривых_данные.json').read_text(encoding='utf8'))
+esc=lambda x:html.escape(str(x))
+names={'standard':'Обычный fit_grid','anchor':'fit_grid с привязкой справа','relaxed_anchor':'fit_grid с ослабленной опорой и привязкой справа'}
+notes={2:'Ни один из вариантов не построил сетку: слабые линии не дали достаточной опоры.',10:'Привязка справа уменьшает ошибочный изгиб, но нижняя линия всё ещё пересекает итог; сетка неполная слева.',17:'Таблица обрезана справа, все варианты оставляют неоднозначные вертикальные границы и ошибочную нижнюю линию.',23:'Сетка на повёрнутом чеке может казаться похожей на правильную, но направления строк и столбцов интерпретируются неверно.',32:'На длинном чеке вариантов вертикальных границ недостаточно; совпадение многих горизонталей не доказывает качество.',43:'Привязка справа создаёт заметные неправильные дуги через товарные строки; ни один вариант нельзя считать проверенным решением.',45:'Чек повёрнут на 90°, требуется корректно определить ориентацию и структуру строк до интерпретации сетки.'}
+cards=[]
+for x in d['images']:
+ i=x['index'];figs=[]
+ for key in ('standard','anchor','relaxed_anchor'):
+  v=x['variants'].get(key)
+  if not v:continue
+  image=base64.b64encode((TEMP/f'{i}_{key}.jpg').read_bytes()).decode('ascii')
+  figs.append(f'''<div><h4>{esc(names[key])}</h4><img loading="lazy" src="data:image/jpeg;base64,{image}" alt="Чек {i}, {esc(names[key])}"><p><span class="orange">■</span> PicoDet_layout_1x_table: область ROI с запасом. <span class="blue">■</span> AutoGrid GridRefine V3: сетка варианта «{esc(names[key])}». Это попытка, возможны пропуски и ошибки; цвета могут перекрываться.</p><p>Построение {v['ms']:.1f} мс; статус {esc(v.get('status','ошибка'))}; линий горизонтальных/вертикальных {esc(v.get('horizontal_boundaries','—'))}/{esc(v.get('vertical_boundaries','—'))}.</p></div>''')
+ cards.append(f'''<article><h2>Чек №{i}</h2><p class="warn">{esc(notes[i])}</p><p>PicoDet: {x['pico_ms']:.1f} мс, один общий запуск для сравниваемых вариантов. Время детектора и построения у каждого варианта складывается; чтение, аудит, ROI чека, OCR, вывод результата и загрузка модели не включены.</p><div class="figs">{''.join(figs)}</div><details><summary>Данные всех вариантов</summary><pre>{esc(json.dumps(x,ensure_ascii=False,indent=2))}</pre></details></article>''')
+doc=f'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Проверка качества сетки</title><style>body{{font:16px/1.45 system-ui;background:#f4f6f9;color:#182334;margin:0}}main{{max-width:1600px;margin:auto;padding:24px}}section,article{{background:#fff;border:1px solid #d9e0e9;border-radius:10px;padding:18px;margin:16px 0}}.figs{{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}}img{{max-width:100%;max-height:1000px}}.orange{{color:#e99300}}.blue{{color:#0078ff}}.warn{{background:#fff0d2;padding:10px}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}}@media(max-width:850px){{.figs{{grid-template-columns:1fr}}}}</style></head><body><main><h1>Качество сетки: проверка вариантов кривых</h1><section><h2>Заключение</h2><p>Пользователь прав: текущая сетка ненадёжна. Виртуальный край не исправляет неверные кривые. Привязка по правой стороне помогает частично на №10, но портит результат на №43 и не исправляет №17. Ослабленная опора также пропускает линии. Поэтому ни один вариант не выбран как готовое решение.</p><p>Проверено семь сложных файлов, по одному запуску каждого варианта после одного общего вызова PicoDet на фото. CPU, Python 3.14, 4 потока, синтетический прогрев. Это отдельные замеры этапов, а не подтверждённое полное время до 300 мс. Независимой эталонной разметки нет; процент точности не вычислен. Используется локальная копия логики проекта №18, в исходном проекте изменений нет.</p></section>{''.join(cards)}</main></body></html>'''
+OUT.write_text(doc,encoding='utf8');print(OUT,len(cards),OUT.stat().st_size)
