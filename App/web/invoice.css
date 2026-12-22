@@ -133,3 +133,19 @@
 @media(prefers-reduced-motion:reduce){.invoice-preparation-spinner{animation:none!important}}
 
 @media(max-width:600px){.invoice-preparation{gap:16px;padding:18px 16px;font-size:22px}}
+
+/* Follow the actual 1C selection, including rows with unselected suggestions. */
+.inv-row:has(.inv-row-chosen > .inv-badge.missing) {
+  background: #fee2e2;
+  border-color: #f59a9a;
+}
+.inv-row-head:has(.inv-row-chosen > .inv-badge.missing) {
+  background: #fee2e2;
+  box-shadow: inset 4px 0 #dc2626;
+}
+.inv-row-chosen > .inv-badge.missing {
+  background: #fff5f5;
+  border-color: #ef9999;
+  color: #a31320;
+  font-weight: 600;
+}
