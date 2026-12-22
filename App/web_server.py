@@ -25,7 +25,9 @@ from App.ocr.ocr_catalog_eval import PASS_SIMILARITY, ROOT
 from App.exchange import (ExchangeConflict, ExchangeError, ExchangeNotFound, ExchangeStore,
                           contract, task_document)
 from App.exchange import multipart
-from App.ocr.web_pipeline import ReceiptPipeline
+from App.workspace import ReceiptPipeline
+from App.grid import table_preview
+from App.config import output_directory
 # OCR_PROFILING_FASTPATH_V1: authorize per-job profiling artifact
 from App.ocr.receipt_editing import apply_edit, save_receipt, update_receipt
 from App.server_config import ServerSettings, server_settings
@@ -35,7 +37,7 @@ STATIC = Path(__file__).parent / "web"
 JOB_ID = re.compile(r"^[a-f0-9]{32}$")
 DOWNLOADS = {"receipt.json", "receipt.csv", "ocr_rectified.txt", "ocr_rectified.json", "ocr_header.json",
              "layout.json", "rectification.json", "rectification_map.npz", "quantity_cells.json", "numeric_split.json", "row_split.json", "upload.bin"}
-DOWNLOADS.add("performance_profile.json")
+DOWNLOADS.update(("performance_profile.json","table.jpg"))
 
 
 class JobCancelled(Exception):
@@ -165,13 +167,14 @@ class JobStore:
             except (ValueError, KeyError, OSError):
                 continue
 
-    def submit(self, data, filename):
+    def submit(self, data, filename, fresh=False):
         job_id = uuid.uuid4().hex
         filename = re.sub(r"[\x00-\x1f]", "", filename.replace("\\", "/").split("/")[-1])[:200] or "receipt.jpg"
         directory = self.root / job_id
         directory.mkdir()
         (directory / "upload.bin").write_bytes(data)
         job = Job(job_id, filename, directory)
+        job.fresh = fresh
         job.persist()
         with self.lock:
             self.jobs[job_id] = job
@@ -196,6 +199,12 @@ class JobStore:
                             label="Электронный чек готов", effect="done", status="done",
                             elapsed_ms=0, progress=100)
                 job.publish("complete", result=result, progress=100, title="Электронный чек готов")
+            if self.pipeline.collector and result.get('job_id') == job.id:
+                try:
+                    table_preview.schedule(job)
+                except Exception:
+                    logging.exception("Preview scheduling failed")
+                job.training_trace = self.pipeline.collector.submit(job.id)
         except JobCancelled:
             pass  # Cancellation status and terminal SSE event already published.
         except Exception as error:
@@ -209,6 +218,7 @@ class JobStore:
                 job.publish("error", title=job.error, progress=job.progress)
                 traceback.print_exc()
         finally:
+            vars(job).pop("table_source", None)
             job.persist()
 
     def get(self, job_id):
@@ -226,7 +236,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
         settings = server_settings()
         host = settings.host if host is None else host
         port = settings.port if port is None else port
-    root_dir = Path(output_dir) if output_dir is not None else ROOT / "web_outputs"
+    root_dir = Path(output_dir) if output_dir is not None else output_directory()
     store = JobStore(root_dir, processor, max_upload)
     exchange = ExchangeStore(root_dir / "exchange")
     stock = stock_sync.StockStore(catalog_1c.CATALOG_DIR)
@@ -671,6 +681,8 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 return self.stock_status(parts.query)
             if path == '/api/1c/stock-sync/summary':
                 return self.stock_summary()
+            if path == "/api/training/status":
+                return self.send_json(store.pipeline.collector.stats if store.pipeline.collector else {})
             if path == "/api/health":
                 return self.send_json(dict(ok=True, pass_similarity=PASS_SIMILARITY, max_upload_bytes=store.max_upload,
                                            exchange=True))
@@ -717,7 +729,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 with store.lock:
                     jobs = sorted(store.jobs.values(), key=lambda job:job.created_at, reverse=True)[:12]
                 return self.send_json([dict(id=job.id, filename=job.filename, status=job.status) for job in jobs])
-            route = re.fullmatch(r"/api/jobs/([a-f0-9]{32})(?:/(events|files/[^/]+|invoice|invoice\.pdf|cell-preview))?", path)
+            route = re.fullmatch(r"/api/jobs/([a-f0-9]{32})(?:/(events|files/[^/]+|invoice|invoice\.pdf|training|early|table-preview|cell-preview))?", path)
             if not route:
                 return self.send_json(dict(error="Адрес не найден"), 404)
             job = store.get(route[1])
@@ -728,6 +740,19 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 return self.send_json(job.public())
             if suffix == "events":
                 return self.events(job, parts.query)
+            if suffix == 'table-preview':
+                return self.send_json(table_preview.snapshot(job))
+            if suffix == 'training':
+                trace = getattr(job, 'training_trace', None)
+                if trace:
+                    return self.send_json(trace.snapshot)
+                saved = job.directory/'grid_training.json'
+                if saved.exists():
+                    return self.send_json(dict(json.loads(saved.read_bytes()),status='done'))
+                return self.send_json(dict(status='queued'))
+            if suffix == 'early':
+                early = job.directory/'e4_early_result.json'
+                return self.send_json(json.loads(early.read_bytes()) if early.exists() else {})
             if suffix == 'cell-preview':
                 from App.ocr.cell_preview import preview_png
                 query = parse_qs(parts.query)
@@ -777,6 +802,8 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
             allowed = DOWNLOADS | {asset["filename"] for asset in job.artifacts}
             if filename not in allowed or not (job.directory / filename).is_file():
                 return self.send_json(dict(error="Файл не найден"), 404)
+            if filename=='receipt.json' and (job.directory/'receipt_edited.json').exists():
+                filename='receipt_edited.json'
             data = (job.directory / filename).read_bytes()
             attachment = filename if filename in {"receipt.csv", "receipt.json", "ocr_rectified.txt", "rectification_map.npz"} else None
             mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
@@ -878,6 +905,12 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                         updated = apply_edit(job.result, payload, store.pipeline.catalog_entry)
                         learned = store.pipeline.remember_selection(job.result, updated, payload, job.id)
                         save_receipt(job.directory, updated)
+                        if store.pipeline.collector and (job.directory/'receipt_edited.json').exists():
+                            store.pipeline.cache.invalidate(job.directory)
+                            job.training_trace = store.pipeline.collector.submit(job.id)
+                            job.json_file('numeric_user_truth.json',dict(
+                                manual_truth=updated.get('numeric_user_truth',[]),
+                                model_feedback=updated.get('numeric_model_feedback',[])))
                         job.result = updated
                         job.persist()
                     exchange.invalidate_job(
@@ -888,7 +921,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 except (ValueError, TypeError) as error:
                     return self.send_json(dict(error=str(error)), 400)
             filename = parse_qs(parts.query).get("filename", ["receipt.jpg"])[0]
-            job = store.submit(data, filename)
+            job = store.submit(data, filename, fresh=parse_qs(parts.query).get("fresh")==["true"])
             return self.send_json(dict(id=job.id, status=job.status), 202)
 
         def handle_invoice_request(self, job, action, data):
@@ -1008,12 +1041,14 @@ def main():
         parser.error(str(error))
     parser.add_argument("--host", default=settings.host)
     parser.add_argument("--port", type=int, default=settings.port)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "web_outputs")
+    parser.add_argument("--output-dir", type=Path, default=output_directory())
     args = parser.parse_args()
     if Path(sys.prefix).resolve() != (ROOT / ".venv").resolve():
         parser.error("Используйте проектный .venv: .\\.venv\\Scripts\\python.exe -m App.web_server")
-    server = create_server(args.host, args.port, args.output_dir)
-    server.store.pipeline.knowledge.initialize()
+    import os
+    os.environ["OUTPUT_DIR"] = str(args.output_dir.resolve())
+    server = create_server(args.host, args.port, output_directory())
+    server.store.pipeline.start()
     print(f"Receipt workspace: {ServerSettings(args.host, server.server_port).browser_url}", flush=True)
     print(f"Listening on {args.host}:{server.server_port}", flush=True)
     try:
@@ -1021,6 +1056,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        server.store.pipeline.stop()
         server.server_close()
         server.store.pool.shutdown(wait=True)
         from App.matching.cpu_executor import shutdown_executors

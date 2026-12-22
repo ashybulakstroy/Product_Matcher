@@ -1,1 +1,0 @@
-"""Ported OCR regression tests."""

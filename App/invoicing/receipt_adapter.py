@@ -161,7 +161,7 @@ def snapshot_from_receipt(receipt: Mapping[str, Any], job_id: str | None = None)
     for row in rows:
         if not isinstance(row, Mapping):
             raise ValueError("Строка чека не является объектом.")
-        row_number = row.get("row")
+        row_number = row.get("row_id")
         if not isinstance(row_number, int) or isinstance(row_number, bool) or row_number < 1:
             raise ValueError(f"У строки чека отсутствует устойчивый номер строки: {row_number!r}.")
         if row_number in seen_rows:
@@ -180,15 +180,12 @@ def snapshot_from_receipt(receipt: Mapping[str, Any], job_id: str | None = None)
         name = str(row.get("name") or "").strip()
         if not name:
             raise ValueError(f"Строка {row_number}: пустое название товарной строки.")
-        # `quantity_raw` is the untouched OCR evidence; `quantity` is the
-        # current (possibly edited) value. The adapter mirrors both.
-        quantity_raw = str(row.get("quantity_raw") if row.get("quantity_raw") is not None
-                           else row.get("quantity") if row.get("quantity") is not None else "")
-        price_raw = str(row.get("price_raw") if row.get("price_raw") is not None
-                        else row.get("price") if row.get("price") is not None else "")
+        # Preserve the current text before decimal parsing.
+        quantity_raw = str(row["cells"]["quantity"]["text"])
+        price_raw = str(row["cells"]["price"]["text"])
         line_amount_raw = str(row.get("line_total") if row.get("line_total") is not None else "")
-        quantity = _decimal(row, "quantity")
-        price = _decimal(row, "price")
+        quantity = parse_number(quantity_raw)
+        price = parse_number(price_raw)
         line_amount = _decimal(row, "line_total")
         invalid_fields = list(row.get("invalid_fields") or [])
         if quantity is None and "quantity" not in invalid_fields:
@@ -209,7 +206,7 @@ def snapshot_from_receipt(receipt: Mapping[str, Any], job_id: str | None = None)
             row_id=row_number,
             line_kind=kind,
             name=name,
-            ocr_name=str(row.get("name_raw") or "") or None,
+            ocr_name=str(row["cells"]["name"]["text"] or "") or None,
             edited_name=row.get("name_origin") not in (None, "ocr"),
             name_confirmed=bool(row.get("name_confirmed")),
             name_origin=str(row.get("name_origin") or "") or None,
@@ -268,7 +265,9 @@ def relation_warnings(receipt: Mapping[str, Any]) -> list[str]:
 
 def snapshot_from_directory(directory: Path) -> ReceiptSnapshot:
     """Read `receipt.json` of a finished job (materialized, not recreated)."""
-    path = Path(directory) / "receipt.json"
+    path = Path(directory) / "receipt_edited.json"
+    if not path.exists():
+        path = Path(directory) / "receipt.json"
     if not path.is_file():
         raise FileNotFoundError(f"Снимок чека не найден: {path.name} в {directory}.")
     try:

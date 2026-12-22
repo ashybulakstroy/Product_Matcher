@@ -19,7 +19,7 @@ def amount(value):
 def verify_vat(rows,taxable_base,actual_tax,parse_number,default_rate="16"):
     taxes = [row for row in rows if row["kind"]=="tax"]
     result = dict(status="not_applicable",taxable_base=amount(taxable_base),actual_tax=amount(actual_tax),
-                  expected_tax=None,difference=None,rate_percent=None,rate_source=None,rows=[row["row"] for row in taxes])
+                  expected_tax=None,difference=None,rate_percent=None,rate_source=None,rows=[row["row_id"] for row in taxes])
     if not taxes:
         return result
     # The photographed label is OCR evidence, not configuration: the printed
@@ -38,8 +38,8 @@ def verify_vat(rows,taxable_base,actual_tax,parse_number,default_rate="16"):
     # OCR error. Explicit decimals keep the corresponding stricter precision.
     precisions = []
     for row in taxes:
-        quantity = parse_number(row.get("quantity",row.get("quantity_raw")))
-        price = parse_number(row.get("price",row.get("price_raw")))
+        quantity = parse_number(row["cells"]["quantity"]["text"])
+        price = parse_number(row["cells"]["price"]["text"])
         value = quantity if price==1 else price if quantity==1 else quantity*price
         precisions.append(min(2,max(0,-value.as_tuple().exponent)))
     quantum = Decimal(1).scaleb(-max(precisions))

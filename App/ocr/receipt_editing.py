@@ -43,9 +43,7 @@ def money(value):
 
 
 def initialize_row(row, threshold=87):
-    row.setdefault("name", row.get("name_raw", ""))
-    row.setdefault("quantity", row.get("quantity_raw", ""))
-    row.setdefault("price", row.get("price_raw", ""))
+    row.setdefault("name", row["cells"]["name"]["text"])
     row.setdefault("name_confirmed", False)
     row.setdefault("name_origin", "ocr")
     row.setdefault("article", "")
@@ -70,18 +68,18 @@ def update_receipt(receipt):
     receipt.setdefault("revision", 0)
     receipt.setdefault("audit_log", [])
     receipt.setdefault("finalized", False)
-    receipt.setdefault("expected_total", receipt.get("total_raw", ""))
+    receipt.setdefault("expected_total", receipt.get("total", ""))
     receipt.setdefault("expected_total_source", "ocr")
     if parse_number(receipt["expected_total"]) is None and receipt["expected_total_source"] != "user":
         # The OCR may have placed the printed total inside the last table band.
         # Reuse that evidence for comparison; never change the raw OCR fields or
         # derive an expected total by adding product prices.
         total_row = next((row for row in reversed(receipt["rows"])
-                          if row.get("kind") == "total" and parse_number(row.get("price_raw")) is not None), None)
+                          if row.get("kind") == "total" and parse_number(row["cells"]["price"].get("text")) is not None), None)
         if total_row:
-            receipt["expected_total"] = total_row["price_raw"]
+            receipt["expected_total"] = total_row["cells"]["price"]["text"]
             receipt["expected_total_source"] = "ocr_total_row"
-            receipt["expected_total_ocr_row"] = total_row["row"]
+            receipt["expected_total_ocr_row"] = total_row["row_id"]
     threshold = receipt.get("pass_similarity", 87)
     totals = {kind:Decimal(0) for kind in PAYABLE}
     missing = []
@@ -90,13 +88,13 @@ def update_receipt(receipt):
         row["line_total"] = None
         fields = []
         if row["kind"] in PAYABLE:
-            quantity, price = parse_number(row["quantity"]), parse_number(row["price"])
+            quantity, price = parse_number(row["cells"]["quantity"]["text"]), parse_number(row["cells"]["price"]["text"])
             if quantity is None:
                 fields.append("quantity")
             if price is None:
                 fields.append("price")
             if fields:
-                missing.append(dict(row=row["row"], fields=fields, name=row["name"]))
+                missing.append(dict(row=row["row_id"], fields=fields, name=row["name"]))
             else:
                 with localcontext() as context:
                     context.prec = 60
@@ -119,7 +117,7 @@ def update_receipt(receipt):
     # Evaluate exact result first, then only two mathematically verified
     # whole-tenge rounding methods. No arbitrary <= 1 KZT tolerance.
     rounding = validate_total_rounding(
-        [(row['row'], row['kind'], row['line_total'])
+        [(row['row_id'], row['kind'], row['line_total'])
          for row in receipt['rows'] if row['kind'] in PAYABLE and row.get('line_total') is not None],
         expected, computed, missing=bool(missing),
     )
@@ -154,7 +152,8 @@ def update_receipt(receipt):
         rule="sum(quantity × price), including separate VAT rows; verified whole-tenge rounding only")
     receipt["product_count"] = sum(row["kind"] == "product" for row in receipt["rows"])
     receipt["review_count"] = sum(row["needs_review"] for row in receipt["rows"])
-    receipt["can_finalize"] = receipt["review_count"] == 0 and validation_status == "match"
+    receipt["can_finalize"] = (receipt["review_count"] == 0 and validation_status == "match"
+                               and receipt.get("math_match") is True and not receipt.get("ocr_user_action_required"))
     if receipt["finalized"] and validation_status!="match":
         receipt["finalized"] = False
     return receipt
@@ -172,7 +171,7 @@ def apply_edit(receipt, payload, catalog_lookup):
         changes.append(dict(field="expected_total", before=result["expected_total"], after=str(value)))
         result["expected_total"], result["expected_total_source"] = str(value), "user"
     if "row" in payload:
-        row = next((row for row in result["rows"] if row["row"] == payload["row"]), None)
+        row = next((row for row in result["rows"] if row["row_id"] == payload["row"]), None)
         if row is None:
             raise ValueError("Строка чека не найдена.")
         key = payload.get("catalog_key")
@@ -186,26 +185,36 @@ def apply_edit(receipt, payload, catalog_lookup):
                 raise ValueError("Выберите артикул: у этого названия их несколько.")
             if article and articles and article not in articles:
                 raise ValueError("Артикул не относится к выбранному товару.")
-            changes.append(dict(row=row["row"], field="name", before=row["name"], after=entry["name"]))
+            changes.append(dict(row=row["row_id"], field="name", before=row["name"], after=entry["name"]))
             row.update(name=entry["name"], catalog_key=key, article=article or (articles[0] if articles else ""), name_origin="catalog_user", name_confirmed=False)
         elif "name" in payload:
             value = str(payload["name"]).strip()
             if not value or len(value) > 1000:
                 raise ValueError("Введите название товара.")
             if value != row["name"]:
-                changes.append(dict(row=row["row"], field="name", before=row["name"], after=value))
+                changes.append(dict(row=row["row_id"], field="name", before=row["name"], after=value))
                 row.update(name=value, catalog_key="", article="", name_origin="user", needs_name_review=True, name_confirmed=False)
         for field in ("quantity", "price"):
             if field in payload:
                 value = str(payload[field]).strip()
                 if parse_number(value) is None:
                     raise ValueError("Количество и цена должны быть неотрицательными числами.")
-                if value != row[field]:
-                    changes.append(dict(row=row["row"], field=field, before=row[field], after=value))
-                    row[field] = value
+                if value != row["cells"][field]["text"]:
+                    changes.append(dict(row=row["row_id"], field=field, before=row["cells"][field]["text"], after=value))
+                    row["cells"][field].update(text=value, user_verified=True)
         if payload.get("confirm_name"):
             row["name_confirmed"] = True
-            changes.append(dict(row=row["row"], field="name_confirmed", after=True))
+            changes.append(dict(row=row["row_id"], field="name_confirmed", after=True))
+    if any(change["field"] in ("quantity","price","expected_total") for change in changes):
+        from .experiment_manual import apply_user_receipt
+        result["total"] = result["expected_total"]
+        checked = apply_user_receipt(receipt, result)
+        for original, edited in zip(checked["rows"],result["rows"]):
+            edited["cells"] = original["cells"]
+        checked["rows"] = result["rows"]
+        checked["expected_total"] = result["expected_total"]
+        checked["expected_total_source"] = result["expected_total_source"]
+        result=checked
     result["finalized"] = False
     result = update_receipt(result)
     if payload.get("finalize"):
@@ -220,14 +229,15 @@ def apply_edit(receipt, payload, catalog_lookup):
 
 
 def save_receipt(directory, receipt):
-    temporary = directory / "receipt.json.tmp"
+    target = "receipt_edited.json" if receipt.get("revision") else "receipt.json"
+    temporary = directory / (target+".tmp")
     temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(directory / "receipt.json")
+    temporary.replace(directory / target)
     with (directory / "receipt.csv").open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.writer(stream)
         writer.writerow(["№", "Тип", "Название чека", "Артикул", "Количество", "Цена", "Сумма", "Проверить", "Название OCR"])
         for row in receipt["rows"]:
             if row["kind"] == "total":
                 continue
-            writer.writerow([row.get("item_number_raw", ""), row["kind"], row["name"], row["article"], row["quantity"],
-                             row["price"], row["line_total"], row["review_reason"], row.get("name_raw", "")])
+            writer.writerow([row["cells"].get("number", {}).get("text",""), row["kind"], row["name"], row["article"], row["cells"]["quantity"]["text"],
+                             row["cells"]["price"]["text"], row["line_total"], row["review_reason"], row["cells"]["name"]["text"]])

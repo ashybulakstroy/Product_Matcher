@@ -12,6 +12,27 @@ const stepKeys = ['geometry','ocr','layout','matching'];
 function productLabel(count){const n=count%100;return count+' '+(n>=11&&n<=14?'товаров':count%10===1?'товар':count%10>=2&&count%10<=4?'товара':'товаров');}
 function node(tag, className='', text=''){const element=document.createElement(tag);element.className=className;if(text!==undefined)element.textContent=text;return element;}
 function icon(id){const svg=document.createElementNS(SVG_NS,'svg');const use=document.createElementNS(SVG_NS,'use');use.setAttribute('href','#i-'+id);svg.append(use);return svg;}
+function setProcessingId(id){
+  state.job=id;
+  $('processing-id').textContent=id||'';
+  $('job-reference').hidden=!id;
+}
+$('copy-job-id').addEventListener('click',async()=>{
+  const id=state.job;
+  if(!id)return;
+  try{
+    await navigator.clipboard.writeText(id);
+    toast('ID задания скопирован');
+  }catch{
+    if(state.job!==id)return;
+    const selection=window.getSelection();
+    selection.selectAllChildren($('processing-id'));
+    let copied=false;
+    try{copied=document.execCommand('copy');}catch{}
+    if(copied)selection.removeAllRanges();
+    toast(copied?'ID задания скопирован':'ID выделен. Нажмите Ctrl+C для копирования');
+  }
+});
 function toast(message){$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,5000);}
 function setPill(text, kind){$('result-state').textContent=text;$('result-state').className='pill '+kind;}
 function setProgress(value){const progress=Math.max(0,Math.min(100,value));$('progress-fill').style.width=progress+'%';$('progress-label').textContent=progress+'%';document.querySelector('[role=progressbar]').setAttribute('aria-valuenow',progress);}
@@ -68,10 +89,8 @@ function needsMatchReview(row){
 function syncTotalHighlight(asset){
   let shape=asset.overlay.querySelector('.receipt-total-focus');
   if(!state.totalFocused||!['original','rectified'].includes(asset.key)){shape?.remove();return;}
-  const color=getComputedStyle($('receipt-total')).color;
-  if(!shape)shape=polygon(asset.overlay,[[0,0],[asset.width,0],[asset.width,asset.height],[0,asset.height]],'receipt-total-focus');
-  shape.style.fill=color;
-  shape.style.stroke=color;
+  if(!asset.totalBox){shape?.remove();return;}
+  if(!shape)polygon(asset.overlay,asset.totalBox,'receipt-total-focus');
 }
 function focusReceiptTotal(){
   focusRow(null,true);state.totalFocused=true;
@@ -81,6 +100,11 @@ function drawAsset(asset){
   const svg=asset.overlay;svg.getAnimations({subtree:true}).forEach(animation=>animation.cancel());svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${asset.width} ${asset.height}`);svg.setAttribute('preserveAspectRatio','xMidYMid meet');
   if(asset.contour)polygon(svg,asset.contour,'boundary');
   if(asset.region)polygon(svg,asset.region,'region');
+  if(asset.headerBox){
+    const xs=asset.divisions,y=asset.headerBox[2][1];
+    xs.slice(1).forEach((u,i)=>polygon(svg,[[xs[i],0],[u,0],[u,y],[xs[i],y]],'grid-edge'));
+  }
+  if(asset.totalBox)polygon(svg,asset.totalBox,'grid-edge');
   if(asset.cells?.length){
     asset.cells.filter(cell=>cell.kind!=='total').forEach((cell,index)=>{
       const shape=polygon(svg,cell.box,'cell-box'+(cell.kind==='tax'?' tax':'')+(cell.row===state.selectedRow?' focused':''),(index%30)*.025);
@@ -115,7 +139,7 @@ function drawAsset(asset){
     const title=document.createElementNS(SVG_NS,'title');title.textContent=cell.reason==='ocr_disagreement'?'Число OCR не подтверждено: проверьте по фотографии':(cell.field==='quantity'?'Количество не распознано':'Цена не распознана');shape.append(title);
   }
 }
-function openImage(key){const asset=state.assets.get(key);if(!asset)return;$('dialog-title').textContent=asset.title;$('dialog-image').replaceChildren(asset.stage.cloneNode(true));$('image-dialog').showModal();}
+function openImage(key){const asset=state.assets.get(key);if(!asset)return;$('dialog-title').textContent=asset.title;$('dialog-image').replaceChildren(asset.card.querySelector('.grid-legend').cloneNode(true),asset.stage.cloneNode(true));$('image-dialog').showModal();}
 function focusRecognitionImage(asset){
   if(asset.key!=='rectified'||!state.blob||state.result||
       focusRecognitionImage.token===state.token||!asset.img.complete||!asset.img.naturalWidth)return;
@@ -288,7 +312,11 @@ function addArtifact(data){
   const overlay=document.createElementNS(SVG_NS,'svg');overlay.setAttribute('aria-hidden','true');stage.append(img,overlay);
   stage.addEventListener('click',()=>openImage(data.key));
   const tools=node('div','image-tools');const dimensions=node('span','',`${data.width} × ${data.height} px`);const expand=node('button','','Рассмотреть');expand.type='button';expand.append(icon('expand'));expand.addEventListener('click',()=>openImage(data.key));tools.append(dimensions,expand);
-  card.append(header,stage,tools);$('image-list').append(card);
+  card.append(header,stage,tools);
+  const legend=node('div','image-tools grid-legend',data.key==='original'
+    ? 'Grid Maker · синий — границы ячеек на фото, жёлтый — выбранная строка поверх сетки.'
+    : 'Grid Maker · синий — выпрямленная сетка, жёлтый — выбранная строка поверх сетки. Красный — требуется проверка.');
+  card.insertBefore(legend,stage);$('image-list').append(card);
   const order=['original','header','crop','rectified'];
   [...$('image-list').children].sort((a,b)=>order.indexOf(a.dataset.key)-order.indexOf(b.dataset.key)).forEach(item=>$('image-list').append(item));
   asset={...data,card,heading,subtitle,stage,img,overlay,dimensions};state.assets.set(data.key,asset);drawAsset(asset);window.ReceiptUploadGate?.asset(data.key);
@@ -298,7 +326,7 @@ function addArtifact(data){
 function focusRow(rowId, persist=false){
   state.totalFocused=false;state.assets.forEach(syncTotalHighlight);
   state.selectedRow=rowId;
-  const updateFocus=()=>{const asset=state.assets.get('rectified');if(asset){asset.overlay.classList.add('static-focus');asset.overlay.querySelectorAll('.cell-box').forEach(shape=>shape.classList.toggle('focused',state.selectedRow!==null&&Number(shape.dataset.row)===state.selectedRow));}};
+  const updateFocus=()=>{for(const asset of state.assets.values()){asset.overlay.classList.add('static-focus');asset.overlay.querySelectorAll('.cell-box').forEach(shape=>shape.classList.toggle('focused',state.selectedRow!==null&&Number(shape.dataset.row)===state.selectedRow));}};
   updateFocus();
   $('receipt-body').querySelectorAll('tr').forEach(row=>row.classList.toggle('selected',Number(row.dataset.row)===rowId));
   clearTimeout(focusRow.timer);
@@ -316,7 +344,7 @@ function isReceiptNumber(value){
   return (text.match(/\./g)||[]).length<=1&&Number.isFinite(Number(text))&&Number(text)>=0&&Number(text)<1e15;
 }
 function numericReceiptCell(row,field){
-  const value=row[field]??row[field+'_raw'];
+  const value=row.cells[field]?.text;
   const invalid=Array.isArray(row.invalid_fields)?row.invalid_fields.includes(field):!isReceiptNumber(value);
   const shown=field==='price'?displayPrice(value):(value==null||String(value).trim()===''?'—':String(value));
   const cell=node('td',invalid?'invalid-number':'',shown);cell.dataset.field=field;
@@ -326,10 +354,10 @@ function numericReceiptCell(row,field){
 function makeReceiptRow(row,ordinal){
   const draft=row.stage==='ocr';
   const lowMatch=needsMatchReview(row);
-  const tr=node('tr',(lowMatch?'needs-check ':row.kind!=='product'?'special-row ':'')+(draft?'ocr-draft':''));tr.dataset.row=row.row;
+  const tr=node('tr',(lowMatch?'needs-check ':row.kind!=='product'?'special-row ':'')+(draft?'ocr-draft':''));tr.dataset.row=row.row_id;
   if(row.kind==='tax'&&row.vat_status)tr.classList.add(row.vat_status==='match'?'vat-passed':'vat-failed');
-  tr.addEventListener('mouseenter',()=>focusRow(row.row,true));tr.addEventListener('click',()=>{focusRow(row.row,true);if(state.result)editRow(row.row);state.assets.get('rectified')?.card.scrollIntoView({behavior:'smooth',block:'nearest'});});
-  const rawPrintedNumber=String(row.item_number_raw??'').trim();
+  tr.addEventListener('mouseenter',()=>focusRow(row.row_id,true));tr.addEventListener('click',()=>{focusRow(row.row_id,true);if(state.result)editRow(row.row_id);state.assets.get('rectified')?.card.scrollIntoView({behavior:'smooth',block:'nearest'});});
+  const rawPrintedNumber=String(row.cells.number?.text??'').trim();
   const recoveredNumber=String(row.item_number_recovered??'').trim();
   const printedNumber=/^\d+$/.test(rawPrintedNumber)?rawPrintedNumber:recoveredNumber;
   const hasPrintedNumber=/^\d+$/.test(printedNumber)&&Number(printedNumber)>0;
@@ -338,12 +366,12 @@ function makeReceiptRow(row,ordinal){
   if(recoveredNumber&&printedNumber===recoveredNumber)numberCell.title='Номер повторно прочитан только из ячейки №.';
   else if(!hasPrintedNumber)numberCell.title='Номер не распознан: указан порядковый номер строки таблицы.';
   tr.append(numberCell);
-  const description=node('td');description.dataset.field='name';const kindNames={tax:'НДС',service:row.name_raw||'Доставка',total:'Итог',unreadable:'Не удалось прочитать название'};
-  const name=row.name??row.name_raw;
+  const description=node('td');description.dataset.field='name';const kindNames={tax:'НДС',service:row.cells.name.text||'Доставка',total:'Итог',unreadable:'Не удалось прочитать название'};
+  const name=row.name??row.cells.name.text;
   description.append(node('div','item-name',row.kind==='tax'&& !/[нН][дД][сС]/.test(name)?'НДС':name||kindNames[row.kind]||'—'));
   if(row.kind==='product'){
     const debug=node('div','receipt-debug debug-only');
-    debug.append(node('span','item-reference','OCR: '+row.name_raw));
+    debug.append(node('span','item-reference','OCR: '+row.cells.name.text));
     if(row.match?.best)debug.append(node('span','item-reference','Справочник: '+row.match.best.name));
     if(row.article)debug.append(node('span','item-reference','Артикул '+row.article));
     if(row.quantity_source==='cell_ocr')debug.append(node('span','item-reference',`Количество из отдельной ячейки: ${row.quantity} · OCR ${formatPercent((row.quantity_ocr?.views?.[0]?.confidence??0)*100)}`));
@@ -358,16 +386,16 @@ function makeReceiptRow(row,ordinal){
     description.append(debug);
   }
   tr.append(description,numericReceiptCell(row,'quantity'),numericReceiptCell(row,'price'));
-  VisualSync.maskRow(tr,row.row);
+  VisualSync.maskRow(tr,row.row_id);
   return tr;
 }
 function renderRows(){
   CellPhotoPreview.hide();
-  const rows=[...state.rows.values()].filter(row=>row.kind!=='total').sort((a,b)=>a.row-b.row);const products=rows.filter(row=>row.kind==='product');const review=rows.filter(row=>row.needs_review);
+  const rows=[...state.rows.values()].filter(row=>row.kind!=='total').sort((a,b)=>a.row_id-b.row_id);const products=rows.filter(row=>row.kind==='product');const review=rows.filter(row=>row.needs_review);
   $('product-count').textContent=productLabel(products.length);$('review-count').textContent=review.length;
   const selected=state.reviewOnly?rows.filter(row=>row.needs_review):rows;
-  const ordinals=new Map(rows.map((row,index)=>[row.row,index+1]));
-  $('receipt-body').replaceChildren(...selected.map(row=>makeReceiptRow(row,ordinals.get(row.row))));$('receipt-empty-filter').hidden=selected.length!==0;
+  const ordinals=new Map(rows.map((row,index)=>[row.row_id,index+1]));
+  $('receipt-body').replaceChildren(...selected.map(row=>makeReceiptRow(row,ordinals.get(row.row_id))));$('receipt-empty-filter').hidden=selected.length!==0;
   $('receipt-area').hidden=false;$('review-note').hidden=!review.length;
   const asset=state.assets.get('rectified');if(asset)drawAsset(asset);
   renderReceiptErrors(state.result||{rows:[...state.rows.values()]});
@@ -387,14 +415,14 @@ function showMathSuccess(){
 function renderReceiptErrors(result){
   const list=$('receipt-error-reasons');list.replaceChildren();
   const calc=result?.calculation, messages=[];
-  const ordinals=new Map((result?.rows||[]).filter(row=>row.kind!=='total').map((row,index)=>[row.row,index+1]));
+  const ordinals=new Map((result?.rows||[]).filter(row=>row.kind!=='total').map((row,index)=>[row.row_id,index+1]));
   for(const row of result?.rows||[]){
     if(row.kind==='total')continue;
-    const fields=Array.isArray(row.invalid_fields)?row.invalid_fields:['quantity','price'].filter(field=>!isReceiptNumber(row[field]??row[field+'_raw']));
+    const fields=Array.isArray(row.invalid_fields)?row.invalid_fields:['quantity','price'].filter(field=>!isReceiptNumber(row.cells[field]?.text));
     if(!fields.length)continue;
-    const number=/^\d+$/.test(String(row.item_number_raw||''))?row.item_number_raw:ordinals.get(row.row);
-    const values=fields.map(field=>`${field==='quantity'?'количество':'цена'} «${String(row[field]??row[field+'_raw']??'').trim()||'не прочитано'}»`).join(', ');
-    messages.push(`Строка ${number} «${row.name??row.name_raw??'Без названия'}»: ${values} — требуется числовое значение.`);
+    const number=/^\d+$/.test(String(row.cells.number?.text||''))?row.cells.number?.text:ordinals.get(row.row_id);
+    const values=fields.map(field=>`${field==='quantity'?'количество':'цена'} «${String(row.cells[field]?.text??'').trim()||'не прочитано'}»`).join(', ');
+    messages.push(`Строка ${number} «${row.name??row.cells.name.text??'Без названия'}»: ${values} — требуется числовое значение.`);
   }
   if(calc){
     if(calc.status==='incomplete')messages.push('Итог отмечен красным: проверка суммы не завершена, потому что не все количества или цены прочитаны. Даже если видимая сумма совпадает, чек пока не проверен.');
@@ -447,26 +475,26 @@ function selectCandidate(item, explicit=true){
 }
 function editRow(rowId, scroll=true, highlight=true){
   if(!state.result)return;const row=state.rows.get(Number(rowId));if(!row)return;
-  state.editingRow=row.row;state.selectedCatalog=null;state.catalogChosen=false;state.searchToken++;
-  $('editor-panel').hidden=false;$('editor-panel').open=true;$('edit-row').value=String(row.row);
-  $('edit-name').value=row.name??row.name_raw;$('edit-quantity').value=row.quantity??row.quantity_raw;$('edit-price').value=row.price??row.price_raw;
-  $('edit-ocr-evidence').textContent='Исходный OCR: '+row.name_raw;
+  state.editingRow=row.row_id;state.selectedCatalog=null;state.catalogChosen=false;state.searchToken++;
+  $('editor-panel').hidden=false;$('editor-panel').open=true;$('edit-row').value=String(row.row_id);
+  $('edit-name').value=row.name??row.cells.name.text;$('edit-quantity').value=row.cells.quantity.text;$('edit-price').value=row.cells.price.text;
+  $('edit-ocr-evidence').textContent='Исходный OCR: '+row.cells.name.text;
   $('catalog-search').value='';$('catalog-picker').hidden=row.kind!=='product';$('article-field').hidden=true;$('editor-error').hidden=true;
   $('editor-hint').textContent=row.needs_review?'Требует проверки':'Можно исправить данные';
   const options=(row.match?.top_matches||[]).map(item=>({key:item.normalized,name:item.name,articles:[...new Set(item.sources.map(s=>s.article).filter(Boolean))]}));showCandidates(options);
   $('accept-match').hidden=!row.match?.best||row.kind!=='product';
   if(row.catalog_key){const current=options.find(item=>item.key===row.catalog_key)||{key:row.catalog_key,name:row.name,articles:row.articles||[]};selectCandidate(current,false);}
   if(scroll)$('editor-panel').scrollIntoView({behavior:'smooth',block:'nearest'});
-  if(highlight)focusRow(row.row,true);
+  if(highlight)focusRow(row.row_id,true);
 }
 function setupEditor(){
   $('editor-panel').hidden=false;const selected=state.editingRow;
-  const editable=[...state.rows.values()].filter(row=>row.kind!=='total').sort((a,b)=>a.row-b.row);
-  $('edit-row').replaceChildren(...editable.map((row,index)=>new Option(`${index+1}. ${(row.name??row.name_raw)||'Не прочитано'}`,String(row.row))));
+  const editable=[...state.rows.values()].filter(row=>row.kind!=='total').sort((a,b)=>a.row_id-b.row_id);
+  $('edit-row').replaceChildren(...editable.map((row,index)=>new Option(`${index+1}. ${(row.name??row.cells.name.text)||'Не прочитано'}`,String(row.row_id))));
   $('edit-expected-total').value=state.result.calculation.expected_total??'';
-  const row=editable.find(row=>row.row===selected)||editable.find(row=>row.needs_review)||editable[0];
+  const row=editable.find(row=>row.row_id===selected)||editable.find(row=>row.needs_review)||editable[0];
   const wasOpen=$('editor-panel').open;
-  $('editor-row-fields').hidden=!row;if(row)editRow(row.row,false,false);
+  $('editor-row-fields').hidden=!row;if(row)editRow(row.row_id,false,false);
   $('editor-panel').open=wasOpen||Boolean(row?.needs_review);
 }
 async function sendEdit(payload){
@@ -481,9 +509,9 @@ async function sendEdit(payload){
 }
 async function saveEditedRow(){
   const row=state.rows.get(state.editingRow);if(!row)return;
-  const payload={row:row.row,name:$('edit-name').value,confirm_name:true};
+  const payload={row:row.row_id,name:$('edit-name').value,confirm_name:true};
   if(state.selectedCatalog&&$('edit-name').value===state.selectedCatalog.name){payload.catalog_key=state.selectedCatalog.key;payload.learn_mapping=Boolean(state.catalogChosen);payload.article=state.selectedCatalog.articles.length>1?$('edit-article').value:state.selectedCatalog.articles[0]||'';}
-  for(const [field,id] of [['quantity','edit-quantity'],['price','edit-price']])if($(id).value!==(row[field]??row[field+'_raw']))payload[field]=$(id).value;
+  for(const [field,id] of [['quantity','edit-quantity'],['price','edit-price']])if($(id).value!==(row.cells[field]?.text))payload[field]=$(id).value;
   await sendEdit(payload);
 }
 function reset(){
@@ -496,7 +524,8 @@ function reset(){
   renderMath.previousStatus=null;clearTimeout(showMathSuccess.timer);document.querySelector('.math-success-flash')?.remove();
   stopTransferFlow();
   document.querySelectorAll('.receipt-transfer').forEach(card=>card.remove());
-  state.token++;state.stream?.close();state.stream=null;state.job=null;state.assets.clear();state.rows.clear();state.result=null;state.completed.clear();state.activePhase=null;state.selectedRow=null;state.reviewOnly=false;resetWebProgress();
+  $('grid-profile').hidden=true;
+  state.token++;state.stream?.close();state.stream=null;setProcessingId(null);state.assets.clear();state.rows.clear();state.result=null;state.completed.clear();state.activePhase=null;state.selectedRow=null;state.reviewOnly=false;resetWebProgress();
   if(state.blob){URL.revokeObjectURL(state.blob);state.blob=null;}
   $('receipt-math-alert').hidden=true;
   state.totalFocused=false;state.editingRow=null;state.selectedCatalog=null;state.searchToken++;$('editor-panel').hidden=true;$('editor-panel').open=false;$('math-panel').hidden=true;$('receipt-errors').hidden=true;$('receipt-error-reasons').replaceChildren();
@@ -530,7 +559,7 @@ function showReceiptMathWarning(result,previous){
 function numericProblemCells(result){
   // Never show a numeric red overlay if both total and VAT validate.
   if((result?.calculation?.validation_status??result?.calculation?.status)==='match')return [];
-  const invalid=new Set((result.rows||[]).flatMap(row=>(row.invalid_fields||[]).filter(field=>['quantity','price'].includes(field)).map(field=>`${row.row}:${field}`)));
+  const invalid=new Set((result.rows||[]).flatMap(row=>(row.invalid_fields||[]).filter(field=>['quantity','price'].includes(field)).map(field=>`${row.row_id}:${field}`)));
   const cells=new Map((result.numeric_overlay?.cells||[]).filter(cell=>['quantity','price'].includes(cell.field)).map(cell=>[`${cell.row}:${cell.field}`,cell]));
   for(const cell of state.assets.get('rectified')?.cells||[]){
     const key=`${cell.row}:${cell.role}`;if(!invalid.has(key)||cells.has(key))continue;
@@ -550,7 +579,7 @@ function finish(result){
   stopTransferFlow();
   const previous=state.result;
   if(!previous)focusRow(null,true);
-  state.result=result;window.dispatchEvent(new Event('receipt-result-updated'));state.stream?.close();state.stream=null;state.rows=new Map(result.rows.map(row=>[row.row,row]));renderRows();
+  state.result=result;window.dispatchEvent(new Event('receipt-result-updated'));state.stream?.close();state.stream=null;state.rows=new Map(result.rows.map(row=>[row.row_id,row]));renderRows();
   state.numericOverlay=numericProblemCells(result);
   const numericAsset=state.assets.get('rectified');if(numericAsset)drawAsset(numericAsset);
   $('empty-result').hidden=true;$('error-card').hidden=true;$('process-card').classList.remove('busy');setProgress(100);
@@ -559,10 +588,75 @@ function finish(result){
   document.querySelectorAll('[data-step]').forEach(step=>{step.classList.remove('active');step.classList.add('complete');});
   document.querySelectorAll('.image-card').forEach(card=>card.classList.remove('active-operation'));
   $('order-number').textContent=result.order_number?'№ '+result.order_number:'';$('receipt-date').textContent=result.date||result.filename;
-  $('receipt-total').textContent=result.calculation?formatMoney(result.calculation.computed_total):result.total_raw||'Не прочитан';$('receipt-meta').textContent=result.finalized?'Проверено пользователем · итог совпадает с фотографией':'Черновик · исходный OCR сохранён отдельно';
+  $('receipt-total').textContent=result.calculation?formatMoney(result.calculation.computed_total):result.total||'Не прочитан';$('receipt-meta').textContent=result.finalized?'Проверено пользователем · итог совпадает с фотографией':'Черновик · исходный OCR сохранён отдельно';
   renderMath();setupEditor();showReceiptMathWarning(result,previous);
+  showGridProfile(result);
+  showStraightTable(result);
   $('download-json').href=result.downloads.json;$('download-csv').href=result.downloads.csv;$('exports').hidden=false;$('raw-text').textContent=result.raw_text;
   if(result.warnings?.length){$('geometry-note').hidden=false;$('geometry-note').textContent=result.warnings.some(w=>w.includes('не удалось'))?result.warnings.join(' · '):'Граница таблицы содержит неоднозначные участки. Проверьте результат выпрямления по исходному фото.';}
+}
+async function showStraightTable(result){
+  const token=state.token,log=$('table-timing');
+  log.textContent='Выпрямление таблицы · фоновая обработка…';
+  try{
+    for(let i=0;i<60;i++){
+      const response=await fetch('/api/jobs/'+result.job_id+'/table-preview',{cache:'no-store'});
+      if(!response.ok)throw Error('preview');
+      const info=await response.json();
+      if(token!==state.token||state.result!==result)return;
+      if(info.status==='pending'){
+        await new Promise(resolve=>setTimeout(resolve,Math.min(500,25*(i+1))));
+        continue;
+      }
+      if(info.status!=='done')throw Error('preview');
+      log.textContent='Выпрямление после OCR · '+info.wall_ms+' мс · CPU потока '+info.thread_cpu_ms+' мс'+(info.restored?' · сетка из файла':'');
+      if(state.assets.get('rectified')?.url===info.asset.url)return;
+      addArtifact(info.asset);
+      const asset=state.assets.get('rectified');
+      state.numericOverlay=numericProblemCells(result);
+      drawAsset(asset);
+      await asset.img.decode();
+      if(token!==state.token||state.result!==result)return;
+      const panel=$('input-scroll');
+      panel.scrollTop+=asset.card.getBoundingClientRect().top-panel.getBoundingClientRect().top-12;
+      return;
+    }
+    throw Error('timeout');
+  }catch{
+    if(token===state.token&&state.result===result)log.textContent='Выпрямленная таблица недоступна. Исходное фото сохранено.';
+  }
+}
+function showGridProfile(result){
+  const ms=x=>x==null?'—':Number(x).toFixed(1)+' мс';
+  $('grid-profile').hidden=false;
+  $('grid-timing').textContent=[
+    result.cache?.hit?'Кеш · повторное распознавание не запускалось':'Сетка · '+ms(result.geometry?.timings_ms?.internal_total),
+    'Предварительный результат · '+ms(result.e4_early_comparison?.first_elapsed_ms),
+    'Весь этап OCR и сетки · '+ms(result.performance?.wall_ms),
+    'Шапка · '+ms(result.header_ms)+' (параллельно со справочником)',
+    'Справочник · '+ms(result.matching_ms),
+    'Весь конвейер до сохранения · '+ms(result.elapsed_ms),
+    ...(result.performance?.samples||[]).map(x=>x.name+' · '+ms(x.wall_ms)+' · CPU '+ms(x.process_cpu_ms))
+  ].join('\n');
+  const refresh=async (tries=0)=>{
+    if(state.result!==result)return;
+    try{
+      const info=await requestTraining(result.job_id);
+      if(state.result!==result)return;
+      const verdict=['SILVER','HARD'].includes(info.tier)?'Принято ('+info.tier+')':
+        info.status==='done'?'Исключено · '+({duplicate:'повторное фото',control:'контрольное фото',held_out:'контрольное фото'}[info.reason]||info.reason||'нет подтверждения'):
+        info.status==='error'?'Ошибка':'Проверка…';
+      $('grid-training').textContent=['Обучение · '+verdict+' · '+ms(info.ms??info.samples?.reduce((sum,x)=>sum+x.wall_ms,0)),
+        ...(info.samples||[]).map(x=>x.name+' · '+ms(x.wall_ms)+' · CPU '+ms(x.thread_cpu_ms))].join('\n');
+      if(['queued','running'].includes(info.status)&&tries<40)setTimeout(()=>refresh(tries+1),350);
+    }catch{$('grid-training').textContent='Журнал обучения недоступен';}
+  };
+  refresh();
+}
+async function requestTraining(id){
+  const r=await fetch('/api/jobs/'+id+'/training');
+  if(!r.ok)throw Error('training');
+  return r.json();
 }
 function consume(event){
   if(event.id&&event.id<=state.lastEventId)return;
@@ -577,8 +671,8 @@ function consume(event){
   else if(event.type==='boxes'){const asset=state.assets.get(event.target);if(asset){asset.boxes=event.boxes;drawAsset(asset); /* VISUAL_SYNC_V2: keep row cells during OCR */}logEvent(`${event.title}: ${event.boxes.length}`);}
   else if(event.type==='cells'){const asset=state.assets.get(event.target);if(asset){asset.cells=event.cells;drawAsset(asset);}logEvent(`${event.title} · ${event.cells.length} ячеек`);}
   else if(event.type==='header'){$('receipt-area').hidden=false;$('order-number').textContent=event.order_number?'№ '+event.order_number:'';$('receipt-date').textContent=event.date||'Дата не прочитана';}
-  else if(event.type==='draft_rows'){window.OcrActivity?.rows(event.rows);if(event.pass_similarity!==undefined)state.passSimilarity=event.pass_similarity;const asset=state.assets.get('rectified');if(asset&&event.cells)asset.cells=event.cells;VisualSync.acceptDraft(event);state.rows=new Map(event.rows.map(row=>[row.row,row]));renderRows();$('receipt-meta').textContent='Черновик из OCR · названия ещё не сверены';}
-  else if(event.type==='row'){state.rows.set(event.row.row,event.row);renderRows();focusRow(event.row.row);logEvent(event.title);}
+  else if(event.type==='draft_rows'){window.OcrActivity?.rows(event.rows);if(event.pass_similarity!==undefined)state.passSimilarity=event.pass_similarity;const asset=state.assets.get('rectified');if(asset&&event.cells)asset.cells=event.cells;VisualSync.acceptDraft(event);state.rows=new Map(event.rows.map(row=>[row.row_id,row]));renderRows();$('receipt-meta').textContent='Черновик из OCR · названия ещё не сверены';}
+  else if(event.type==='row'){state.rows.set(event.row.row_id,event.row);renderRows();focusRow(event.row.row_id);logEvent(event.title);}
   else if(event.type==='visual'){VisualSync.handle(event);}
   else if(event.type==='numeric_overlay'){state.numericOverlay=event.cells||[];const asset=state.assets.get(event.target);if(asset)drawAsset(asset);}
   else if(event.type==='message'){window.OcrActivity?.message(event.title);$('process-subtitle').textContent=event.title;logEvent(event.title);}
@@ -620,7 +714,7 @@ async function upload(file){
       void cancelRemoteJob(job.job_id||job.id).catch(error=>console.error('Отмена предыдущей загрузки:',error));
       return;
     }
-    state.job=job.job_id||job.id;if(TASK)updateTaskBadge(job);window.ReceiptUploadGate?.accepted(token);try{localStorage.setItem('receipt-last-job',state.job);}catch{}listen(state.job,token);
+    setProcessingId(job.job_id||job.id);if(TASK)updateTaskBadge(job);window.ReceiptUploadGate?.accepted(token);try{localStorage.setItem('receipt-last-job',state.job);}catch{}listen(state.job,token);
   }catch(error){if(token===state.token)showError(error.message||'Не удалось связаться с сервером');}
   finally{if(state.pendingUpload===request)state.pendingUpload=null;}
 }
@@ -716,13 +810,11 @@ async function restoreTask(){
 async function loadJob(id,token){
   try{
     const response=await fetch(`/api/jobs/${id}`);if(!response.ok)return;const job=await response.json();if(token!==state.token)return;
-    state.job=id;window.ReceiptUploadGate?.restored(job);$('drop-zone').hidden=true;$('empty-result').hidden=true;
-    job.artifacts.forEach(artifact=>{addArtifact(artifact);updateProgressPreview(artifact);});for(const event of job.events||[])if(event.type==='stage'){state.lastEventId=Math.max(state.lastEventId,event.id||0);renderWebProgress(event);}setProgress(job.progress);
+    setProcessingId(id);window.ReceiptUploadGate?.restored(job);$('drop-zone').hidden=true;$('empty-result').hidden=true;
+    job.artifacts.filter(a=>a.key!=='rectified').forEach(artifact=>{addArtifact(artifact);updateProgressPreview(artifact);});for(const event of job.events||[])if(event.type==='stage'){state.lastEventId=Math.max(state.lastEventId,event.id||0);renderWebProgress(event);}setProgress(job.progress);
     if(job.status==='done'){
       finish(job.result);
       logEvent('Восстановлен сохранённый результат: '+job.filename);
-      const layoutResponse=await fetch(`/api/jobs/${id}/files/layout.json`);
-      if(layoutResponse.ok&&token===state.token){const data=await layoutResponse.json();const asset=state.assets.get('rectified');if(asset){asset.cells=data.cells;drawAsset(asset);}}
     }else if(job.status==='failed'||job.status==='cancelled')showError(job.error||'Обработка отменена');else{$('cancel-receipt').hidden=false;window.OcrActivity?.start();$('process-card').classList.add('busy');setPill('Обработка','processing');listen(id,token);}
   }catch{}
 }
@@ -885,8 +977,8 @@ const VisualSync = {
     for(const row of rows||[]){
       if(!['product','tax','service'].includes(row.kind))continue;
       for(const field of ['number','name','quantity','price']){
-        const value=field==='number'?(row.item_number_raw||row.item_number_recovered):row[field+'_raw'];
-        this.acceptCell({row:row.row,field,value,kind:row.kind});
+        const value=field==='number'?(row.cells.number?.text||row.item_number_recovered):row.cells[field]?.text;
+        this.acceptCell({row:row.row_id,field,value,kind:row.kind});
       }
     }
   },
@@ -898,7 +990,7 @@ const VisualSync = {
   },
   rowReady(row){
     if(!row||this.cellProtocol)return;
-    this.acceptRows([{...row,name_raw:row.name,quantity_raw:row.quantity,price_raw:row.price}]);
+    this.acceptRows([row]);
   },
   schedule(){
     if(!this.active||this.frame!==null)return;
@@ -940,7 +1032,7 @@ const VisualSync = {
     if(!this.active)return false;
     this.finishing=true;this.pendingResult=result;
     if(result.printed_total_visual&&!this.totalSource)this.totalReady(result.printed_total_visual);
-    state.rows=new Map(result.rows.map(row=>[row.row,row]));
+    state.rows=new Map(result.rows.map(row=>[row.row_id,row]));
     this.acceptRows(result.rows);renderRows();this.schedule();return true;
   },
   checkFinished(){
@@ -1117,7 +1209,7 @@ window.ReceiptUploadGate = (() => {
     // A contour or a phase alone does NOT unlock the result.
     if(event.type==='cells'&&hasTableCells(event.cells))tableReady();
     else if(event.type==='draft_rows'&&Array.isArray(event.rows)&&event.rows.some(
-        row=>row?.kind==='product'&&String(row.name_raw??row.name??'').trim()))tableReady();
+        row=>row?.kind==='product'&&String(row.cells.name.text??row.name??'').trim()))tableReady();
   }
   function finished(result){
     // Restore of an already completed job has no SSE history in the current browser.

@@ -12,7 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from App.config import WEB_HOST, WEB_PORT
+from App.business_config import WEB_HOST, WEB_PORT
 from App.matching.registry import ALGORITHM_REGISTRY
 from App.matching.cache import _load_full_result, clear_full_result_cache
 from App.matching.ranking import _price

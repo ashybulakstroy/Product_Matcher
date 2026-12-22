@@ -41,12 +41,12 @@ def raw_predzakaz_items(receipt: dict) -> list[dict]:
         if row.get("kind") not in ("product", "service"):
             continue
         items.append({
-            "row_id": str(row.get("row")),
+            "row_id": str(row.get("row_id")),
             "name": row.get("name") or "",
-            "ocr_name": row.get("name_raw") or row.get("name") or "",
+            "ocr_name": row["cells"]["name"]["text"] or row.get("name") or "",
             "edited": bool(row.get("name_confirmed") or row.get("name_origin") == "catalog"),
-            "quantity": row.get("quantity"),
-            "price": row.get("price"),
+            "quantity": row["cells"]["quantity"]["text"],
+            "price": row["cells"]["price"]["text"],
             "name_confidence": row.get("match"),
             "reference_name": row.get("name") or "",
         })
@@ -60,8 +60,8 @@ def _invoice_items(generation_result: dict) -> list[dict]:
             "row_id": str(row["row_id"]),
             "name": row.get("name"),
             "unit": row.get("unit") or "",
-            "quantity": row.get("quantity"),
-            "price": row.get("price"),
+            "quantity": row["cells"]["quantity"]["text"],
+            "price": row["cells"]["price"]["text"],
             "amount": row.get("amount"),
             "service": bool(row.get("service")),
         })
