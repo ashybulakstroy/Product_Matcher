@@ -13,7 +13,7 @@ _model_pool = None
 MAX_CPU_WORKERS = min(4, os.cpu_count() or 1)
 
 
-def submit_algorithm(spec, checked, stock, top_n):
+def submit_algorithm(spec, checked, stock, top_n, vote_stock=None):
     global _cpu_pool, _model_pool
     with _lock:
         if spec.execution == 'shared_model':
@@ -26,7 +26,7 @@ def submit_algorithm(spec, checked, stock, top_n):
                 _cpu_pool = ProcessPoolExecutor(max_workers=MAX_CPU_WORKERS,
                     mp_context=multiprocessing.get_context('spawn'))
             pool, executor = _cpu_pool, 'cpu_process'
-        return pool.submit(run_algorithm, spec, checked, stock, top_n, executor)
+        return pool.submit(run_algorithm, spec, checked, stock, top_n, executor, vote_stock)
 
 
 def shutdown_executors():

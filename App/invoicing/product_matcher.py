@@ -5,6 +5,7 @@ are lexical rankings, not calibrated probabilities or proof of interchangeabilit
 """
 from __future__ import annotations
 import re
+from functools import lru_cache
 from decimal import Decimal
 from rapidfuzz import fuzz
 
@@ -27,6 +28,7 @@ def words(text):
             if len(w)>=3 and w not in STOP]
 
 
+@lru_cache(maxsize=65536)
 def affinity(a,b):
     if a==b:return 1.0
     if 3<=len(a)<=4 and b.startswith(a):return .9  # Manual prefixes: «кабель наг».
@@ -40,6 +42,11 @@ def affinity(a,b):
     return 0.0
 
 
+@lru_cache(maxsize=16384)
+def _tokens(name):
+    return tuple(words(name))
+
+
 def rank_products(query,items,limit=10):
     normalized=' '.join(query.casefold().split())
     exact=[item for item in items if item.get('code') and item['code'].casefold()==normalized]
@@ -48,10 +55,11 @@ def rank_products(query,items,limit=10):
     if not terms:return []
     ranked=[]
     for item in items:
-        target=words(item['name'])
-        hits=[max((affinity(word,other) for other in target),default=0) for word in terms]
-        # A brand/number alone does not provide a product-type match.
-        if hits[0]<.8:continue
+        target=_tokens(item['name'])
+        # Reject before scoring descriptors when the product type does not match.
+        first=max((affinity(terms[0],other) for other in target),default=0)
+        if first<.8:continue
+        hits=[first]+[max((affinity(word,other) for other in target),default=0) for word in terms[1:]]
         primary=hits[:2]
         type_score=primary[0]
         descriptor=primary[1] if len(primary)>1 else type_score

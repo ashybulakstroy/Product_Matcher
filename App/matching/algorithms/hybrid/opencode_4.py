@@ -1,8 +1,13 @@
 """Attribute reranking inspired by OpenCode failure analysis."""
 from collections import Counter
 from math import log
+from functools import lru_cache
 from App.matching.attributes import _features, apply_attribute_penalties
 from App.matching.token_scoring import _sql3_compare
+
+
+# Only immutable name text is keyed here. Stock and prices are read on each call.
+_catalog_features = lru_cache(maxsize=8192)(_features)
 
 
 def _score(query, target, weights):
@@ -19,7 +24,7 @@ def _score(query, target, weights):
 
 def match_products_opencode_4(checked_products, stock_products, top_n=5):
     stock = list(stock_products)
-    prepared = [(item, _features(item.get('name') or item.get('product_name'))) for item in stock]
+    prepared = [(item, _catalog_features(item.get('name') or item.get('product_name'))) for item in stock]
     counts = Counter(word for _, features in prepared for word in set(features['words']))
     weights = {word: 1 + log((1 + len(stock)) / (1 + count)) for word, count in counts.items()}
     result = []

@@ -1,11 +1,16 @@
 from typing import Any, Dict, Iterable, List
 from rapidfuzz import fuzz
+from functools import lru_cache
 from App.matching.normalization import normalize_name
+
+
+# Only immutable name text is keyed here. Stock and prices are read on each call.
+_catalog_features = lru_cache(maxsize=8192)(normalize_name)
 
 
 def _score_name(left: str, right: str) -> float:
     left_norm = normalize_name(left)
-    right_norm = normalize_name(right)
+    right_norm = _catalog_features(right)
     if not left_norm or not right_norm:
         return 0.0
 

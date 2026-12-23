@@ -8,6 +8,12 @@ from __future__ import annotations
 import math
 import os
 from decimal import Decimal, InvalidOperation
+from collections import OrderedDict
+from copy import deepcopy
+from threading import Lock
+
+_vote_cache = OrderedDict()
+_vote_lock = Lock()
 
 DEFAULT_ALGORITHMS = ('copilot_1', 'sql_str_3', 'opencode_4', 'token_set')
 
@@ -69,6 +75,7 @@ def vote_candidates(query, catalog_index, *, price=None, quantity=1, limit=10,
     if needed is None or needed <= 0:
         raise ValueError('Для поиска аналогов требуется положительное количество из чека')
     limit = max(1, min(int(limit), 10))
+    builtin = matcher is None
     if matcher is None:
         from App.matching.engine import match as matcher
     items, by_identity = stock_rows(catalog_index)
@@ -79,7 +86,7 @@ def vote_candidates(query, catalog_index, *, price=None, quantity=1, limit=10,
     checked = [{'id': 'invoice_row', 'name': query, 'price': price}]
     result = matcher(checked, items, top_n=max(1, min(int(limit), 10)),
                      min_stock=needed,
-                     algorithms=selected, parallel=True)
+                     algorithms=selected, parallel=True, **({"vote_only": True} if builtin else {}))
     positions = result.get('voting', {}).get('positions') or []
     position = positions[0] if positions else {}
     candidates = []
@@ -119,8 +126,24 @@ def fallback_suggestions(row, current_items, catalog_index, *, matcher=None, dat
         return []
     try:
         validate_database(catalog_index, database_id)
-        result = vote_candidates(query, catalog_index, price=row.get('price'),
-                                 quantity=row.get('quantity'), matcher=matcher)
+        signature = catalog_index.get('signature')
+        cacheable = matcher is None and bool(signature)
+        key = (database_id, catalog_index.get('database_id'), str(signature), query,
+               str(row.get('price')), str(row.get('quantity')), DEFAULT_ALGORITHMS)
+        result = None
+        if cacheable:
+            with _vote_lock:
+                if key in _vote_cache:
+                    _vote_cache.move_to_end(key)
+                    result = deepcopy(_vote_cache[key])
+        if result is None:
+            result = vote_candidates(query, catalog_index, price=row.get('price'),
+                                     quantity=row.get('quantity'), matcher=matcher)
+            if cacheable and not result['errors']:
+                with _vote_lock:
+                    _vote_cache[key] = deepcopy(result)
+                    if len(_vote_cache) > 1024:
+                        _vote_cache.popitem(last=False)
     except Exception:
         # Optional matcher never interrupts receipt/invoice processing.
         import logging

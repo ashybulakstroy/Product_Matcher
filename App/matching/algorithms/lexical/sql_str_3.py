@@ -1,12 +1,17 @@
+from functools import lru_cache
 from App.matching.attributes import _sql3_features
 from App.matching.token_scoring import _sql3_compare
+
+
+# Only immutable name text is keyed here. Stock and prices are read on each call.
+_catalog_features = lru_cache(maxsize=8192)(_sql3_features)
 
 
 def match_products_sql_str_3(checked_products, stock_products, top_n=5):
     from collections import Counter
     from math import log
     stock = list(stock_products)
-    prepared = [(item, _sql3_features(item.get("name") or item.get("product_name") or "")) for item in stock]
+    prepared = [(item, _catalog_features(item.get("name") or item.get("product_name") or "")) for item in stock]
     counts = Counter(word for _, features in prepared for word in set(features[0]))
     weights = {word: 1 + log((1 + len(stock)) / (1 + count)) for word, count in counts.items()}
     result = []

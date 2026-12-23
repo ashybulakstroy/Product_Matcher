@@ -34,7 +34,7 @@ def build_algorithm_result(checked_products, stock_products, top_n=5, min_stock=
 
 
 def match(checked_products, stock_products, top_n=5, min_stock=0,
-          algorithm_id='copilot_1', algorithms=None, parallel=True):
+          algorithm_id='copilot_1', algorithms=None, parallel=True, *, vote_only=False):
     started = perf_counter()
     if not isinstance(parallel, bool):
         raise ValueError('parallel должен быть true или false')
@@ -49,7 +49,8 @@ def match(checked_products, stock_products, top_n=5, min_stock=0,
     if parallel:
         # Submit every task before waiting. Gather in registry/selection order,
         # so worker completion order never changes the primary algorithm.
-        futures = [submit_algorithm(spec, checked, stock, limit) for spec in specs]
+        futures = [submit_algorithm(spec, checked, stock, limit, min_stock) if vote_only else
+                   submit_algorithm(spec, checked, stock, limit) for spec in specs]
         runs = []
         for spec, future in zip(specs, futures):
             try:
@@ -60,7 +61,11 @@ def match(checked_products, stock_products, top_n=5, min_stock=0,
     else:
         runs = [run_algorithm(spec, checked, stock, limit) for spec in specs]
     for spec, run in zip(specs, runs):
-        results.append(_complete(spec, run, checked, stock, top_n, min_stock))
+        if vote_only and run.status == 'ok':
+            result, _ = rank_result(run.items, checked, stock, spec, top_n, min_stock)
+            results.append(result)
+        else:
+            results.append(_complete(spec, run, checked, stock, top_n, min_stock))
     voting = aggregate_votes(checked, results)
     primary = results[0]
     return dict(status='ok', top_n=top_n, algorithm_id=primary['algorithm_id'],
