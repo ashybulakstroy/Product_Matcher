@@ -64,10 +64,55 @@ body.debug-mode .debug-only[hidden]{display:none!important}
 }
 .image-tools.grid-legend{white-space:normal;font:11px/1.4 system-ui;color:#475d7b;background:#f5f8ff;flex-wrap:wrap;padding:6px 14px}
 
-.result-heading:has(#job-reference:not([hidden])){height:auto;min-height:102px;padding-block:12px;gap:6px 12px;flex-wrap:wrap}
+.panel-heading.result-heading{height:auto;min-height:102px;padding-block:12px;gap:6px 12px;flex-wrap:wrap}
 .result-heading>div{min-width:0}
-#job-reference:not([hidden]){display:flex;align-items:center;gap:7px;margin-top:3px;color:#506889;font:12px system-ui}
+#job-reference:not([hidden]){display:flex;align-items:center;gap:7px;margin-inline:auto;min-width:0;color:#506889;font:12px system-ui}
 #job-reference span{white-space:nowrap}
 #processing-id{font:12px Consolas,monospace;user-select:all;overflow-wrap:anywhere;color:#25416b}
 #copy-job-id{display:grid;place-items:center;color:#2859bf;border:0;border-radius:5px;background:#edf3ff;cursor:pointer;flex:none;width:26px;height:24px}
 #copy-job-id:hover{background:#dce8ff}
+
+/* Project 19 OCR journals, scoped to the receipt pane. */
+.receipt-journals{color:#18314b;font:14px/1.5 system-ui;overflow-wrap:anywhere;margin-bottom:22px}
+.receipt-journals details{margin-top:20px;background:#fff;padding:14px 16px;border:1px solid #dfe5ef;border-radius:10px}
+.receipt-journals summary{cursor:pointer;font-weight:700}
+.receipt-journals .hint{font-size:13px;color:#60718d;margin:10px 0}
+.receipt-journals ol{list-style:decimal;margin:10px 0 0;padding-left:24px}
+.receipt-journals li+li{margin-top:5px}
+.receipt-journals .error,#text-review{color:#b42318}
+#cpu-summary{font-weight:600;margin:10px 0}
+#profile table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+#profile td,#profile th{border-bottom:1px solid #e2e8f0;padding:6px;text-align:left}
+#profile :is(td,th):not(:first-child){width:16%;text-align:right;white-space:nowrap}
+#profile-rows .timing-slow td:first-child,#profile-rows .timing-very-slow td{background:#fff1a8;color:#735600}
+#workspace-rows tr:first-child,#workspace-rows tr:last-child,#training-rows tr:first-child{background:#f1f6fc;font-weight:600}
+.result-heading .cpu-graph{flex:1 1 190px;max-width:100%;color:#536782;font:11px/1.35 system-ui}
+#cpu-graph-label{font-weight:600;font-size:12px}
+.cpu-key span{white-space:nowrap}
+@media(max-width:1460px){
+  .result-heading .cpu-graph{order:3;flex-basis:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 8px;align-items:center}
+  .result-heading .cpu-key{grid-column:1/-1}
+}
+@media(max-width:490px){
+  .result-heading .cpu-graph{font-size:10px}
+  .result-heading #cpu-graph-label{font-size:11px}
+  #job-reference{flex-wrap:wrap}
+}
+.result-heading .cpu-graph-scroll{width:100%;overflow-x:auto}
+#cpu-graph-bars{font:18px/1.1 Consolas,monospace;white-space:nowrap;min-height:22px;display:flex}
+.result-heading .cpu-bar{display:inline-block;flex:0 0 1ch;width:1ch}
+.result-heading .cpu-low{color:#16803c}
+.result-heading .cpu-medium{color:#b88a00}
+.result-heading .cpu-high{color:#dc2626}
+@media(max-width:520px){.receipt-journals details{padding:10px}#profile td,#profile th{padding:4px;font-size:12px}}
+
+.app-header:has(#job-reference:not([hidden])) .header-right{margin-left:0}
+@media(max-width:1250px){
+  .app-header:has(#job-reference:not([hidden])){height:auto;min-height:80px;flex-wrap:wrap;row-gap:4px;padding-block:8px}
+  .app-header:has(#job-reference:not([hidden])) .header-right{margin-left:auto}
+  #job-reference:not([hidden]){order:3;flex-basis:100%;justify-content:center}
+}
+@media(max-width:390px){
+  #job-reference:not([hidden]){font-size:11px;gap:4px}
+  #processing-id{font-size:11px}
+}

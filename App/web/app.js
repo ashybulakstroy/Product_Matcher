@@ -72,13 +72,6 @@ function setPhase(phase, title){
   const target=phase==='geometry'?'original':phase==='input'?null:'rectified';
   const activeAsset=state.assets.get(target);if(activeAsset){activeAsset.card.classList.add('active-operation');drawAsset(activeAsset);}
 }
-function logEvent(text){
-  if(!text||text===$('event-log').lastElementChild?.dataset.message)return;
-  const item=node('li');item.dataset.message=text;
-  item.append(node('time','log-time',new Date().toLocaleTimeString('ru-RU',{hour12:false})),node('span','',text));
-  $('event-log').append(item);$('activity').hidden=false;
-  $('event-count').textContent=$('event-log').children.length+' событий';
-}
 function polygon(svg, points, className, delay=0){
   const shape=document.createElementNS(SVG_NS,'polygon');shape.setAttribute('points',points.map(p=>p.join(',')).join(' '));shape.setAttribute('class',className);shape.style.animationDelay=delay+'s';svg.append(shape);return shape;
 }
@@ -524,13 +517,16 @@ function reset(){
   renderMath.previousStatus=null;clearTimeout(showMathSuccess.timer);document.querySelector('.math-success-flash')?.remove();
   stopTransferFlow();
   document.querySelectorAll('.receipt-transfer').forEach(card=>card.remove());
-  $('grid-profile').hidden=true;
+  clearTraining();
+  cpuGraph([]);
+  $('profile').hidden=true;
+  $('correction-log').hidden=true;
   state.token++;state.stream?.close();state.stream=null;setProcessingId(null);state.assets.clear();state.rows.clear();state.result=null;state.completed.clear();state.activePhase=null;state.selectedRow=null;state.reviewOnly=false;resetWebProgress();
   if(state.blob){URL.revokeObjectURL(state.blob);state.blob=null;}
   $('receipt-math-alert').hidden=true;
   state.totalFocused=false;state.editingRow=null;state.selectedCatalog=null;state.searchToken++;$('editor-panel').hidden=true;$('editor-panel').open=false;$('math-panel').hidden=true;$('receipt-errors').hidden=true;$('receipt-error-reasons').replaceChildren();
   document.querySelector('.receipt-total').classList.remove('math-passed','math-failed');document.querySelector('.receipt-total').removeAttribute('title');
-  $('image-list').replaceChildren();$('receipt-body').replaceChildren();$('event-log').replaceChildren();$('receipt-area').hidden=true;$('empty-result').hidden=true;$('error-card').hidden=true;$('geometry-note').hidden=true;$('exports').hidden=true;$('activity').hidden=true;$('raw-text').textContent='';$('order-number').textContent='';$('receipt-date').textContent='Данные с фотографии';$('receipt-total').textContent='—';$('receipt-meta').textContent='Распознавание выполняется…';$('review-toggle').setAttribute('aria-pressed','false');$('review-note').hidden=true;$('process-card').classList.add('busy');
+  $('image-list').replaceChildren();$('receipt-body').replaceChildren();$('receipt-area').hidden=true;$('empty-result').hidden=true;$('error-card').hidden=true;$('geometry-note').hidden=true;$('exports').hidden=true;$('raw-text').textContent='';$('order-number').textContent='';$('receipt-date').textContent='Данные с фотографии';$('receipt-total').textContent='—';$('receipt-meta').textContent='Распознавание выполняется…';$('review-toggle').setAttribute('aria-pressed','false');$('review-note').hidden=true;$('process-card').classList.add('busy');
   document.querySelectorAll('[data-step]').forEach(step=>step.classList.remove('active','complete'));setProgress(0);setPill('Обработка','processing');
 }
 function showError(message){
@@ -539,7 +535,7 @@ function showError(message){
   VisualSync.reset();
   window.OcrActivity?.finish(false);
   stopTransferFlow();
-  state.stream?.close();$('process-card').classList.remove('busy');$('error-card').hidden=false;$('error-text').textContent=message;$('process-title').textContent='Обработка остановлена';$('process-subtitle').textContent='Исходное фото сохранено';setPill('Нужна проверка','error');logEvent(message);
+  state.stream?.close();$('process-card').classList.remove('busy');$('error-card').hidden=false;$('error-text').textContent=message;$('process-title').textContent='Обработка остановлена';$('process-subtitle').textContent='Исходное фото сохранено';setPill('Нужна проверка','error');
   document.querySelectorAll('.image-card').forEach(card=>card.classList.remove('active-operation'));
 }
 function showReceiptMathWarning(result,previous){
@@ -626,37 +622,167 @@ async function showStraightTable(result){
     if(token===state.token&&state.result===result)log.textContent='Выпрямленная таблица недоступна. Исходное фото сохранено.';
   }
 }
-function showGridProfile(result){
-  const ms=x=>x==null?'—':Number(x).toFixed(1)+' мс';
-  $('grid-profile').hidden=false;
-  $('grid-timing').textContent=[
-    result.cache?.hit?'Кеш · повторное распознавание не запускалось':'Сетка · '+ms(result.geometry?.timings_ms?.internal_total),
-    'Предварительный результат · '+ms(result.e4_early_comparison?.first_elapsed_ms),
-    'Весь этап OCR и сетки · '+ms(result.performance?.wall_ms),
-    'Шапка · '+ms(result.header_ms)+' (параллельно со справочником)',
-    'Справочник · '+ms(result.matching_ms),
-    'Весь конвейер до сохранения · '+ms(result.elapsed_ms),
-    ...(result.performance?.samples||[]).map(x=>x.name+' · '+ms(x.wall_ms)+' · CPU '+ms(x.process_cpu_ms))
-  ].join('\n');
-  const refresh=async (tries=0)=>{
-    if(state.result!==result)return;
-    try{
-      const info=await requestTraining(result.job_id);
-      if(state.result!==result)return;
-      const verdict=['SILVER','HARD'].includes(info.tier)?'Принято ('+info.tier+')':
-        info.status==='done'?'Исключено · '+({duplicate:'повторное фото',control:'контрольное фото',held_out:'контрольное фото'}[info.reason]||info.reason||'нет подтверждения'):
-        info.status==='error'?'Ошибка':'Проверка…';
-      $('grid-training').textContent=['Обучение · '+verdict+' · '+ms(info.ms??info.samples?.reduce((sum,x)=>sum+x.wall_ms,0)),
-        ...(info.samples||[]).map(x=>x.name+' · '+ms(x.wall_ms)+' · CPU '+ms(x.thread_cpu_ms))].join('\n');
-      if(['queued','running'].includes(info.status)&&tries<40)setTimeout(()=>refresh(tries+1),350);
-    }catch{$('grid-training').textContent='Журнал обучения недоступен';}
-  };
-  refresh();
+const trainingReasons = {
+  math_failed:'итоговая арифметика не сошлась', math_or_review:'суммы не совпали или нужна проверка OCR', correction:'числа требуют проверки',
+  total:'не подтверждена сумма', printed_total:'не подтверждён печатный итог',
+  partial_grid:'видна часть сетки', weak_lines:'слабые печатные линии',
+  ordinals:'не подтверждена нумерация', unexpected_row:'неожиданная строка',
+  missing_name:'нет названия товара', row_math:'не совпала сумма строки',
+  printed_line_total:'не совпала напечатанная сумма строки', sum:'не совпала сумма строк',
+  control:'контрольное фото', mesh_or_clipping:'границы сетки не подтверждены',
+  duplicate:'дубликат', edited:'внесены ручные правки', invalid_artifacts:'ошибка чтения данных'
+};
+const trainingRows = document.createElement('tbody');
+trainingRows.id = 'training-rows';
+trainingRows.style.fontSize = '13px';
+$('workspace-rows').after(trainingRows);
+let trainingVersion = 0;
+
+function clearTraining(){
+  trainingVersion++;
+  trainingRows.replaceChildren();
 }
-async function requestTraining(id){
-  const r=await fetch('/api/jobs/'+id+'/training');
-  if(!r.ok)throw Error('training');
-  return r.json();
+
+function showTraining(trace){
+  const fragment = document.createDocumentFragment();
+  function add(name, wall, cpu, bold=false){
+    const tr = document.createElement('tr');
+    const seconds = ms => ms == null ? '—' : (ms/1000).toFixed(4);
+    for(const text of [name,seconds(wall),seconds(cpu)]){
+      const td = document.createElement('td');
+      td.textContent = text;
+      if(bold) td.style.fontWeight = '600';
+      tr.append(td);
+    }
+    fragment.append(tr);
+  }
+  add('Тренинг · фоновый отбор примера · CPU потока',null,null,true);
+  if(trace.status==='queued') add('Ожидание очереди…');
+  if(trace.wait_ms!=null) add('Ожидание в очереди',trace.wait_ms);
+  let wall=0, cpu=0;
+  for(const sample of trace.samples||[]){
+    add(sample.name,sample.wall_ms,sample.thread_cpu_ms);
+    wall+=sample.wall_ms;
+    cpu+=sample.thread_cpu_ms;
+  }
+  if(trace.status==='running') add('Идёт проверка…');
+  if(trace.status==='error') add('Сборщик недоступен или результат не сохранён');
+  if(trace.status==='unavailable') add('Не удалось загрузить журнал отбора');
+  if(trace.status==='done'){
+    if(trace.names || trace.numbers){
+      add('OCR · названий '+trace.names+' · числовых ячеек '+trace.numbers);
+      if(trace.held_out) add('Контрольное фото · исключено из обучения моделей');
+    }
+    const verdict = trace.tier==='REJECTED'
+      ? 'Сетка исключена · '+(trainingReasons[trace.reason]||trace.reason)
+      : 'Сетка · Принято ('+trace.tier+')';
+    add(verdict+' · без ожидания',wall,cpu,true);
+  }
+  trainingRows.replaceChildren(fragment);
+}
+
+async function watchTraining(id){
+  clearTraining();
+  const version = trainingVersion;
+  showTraining({status:'queued'});
+  for(let attempt=0; version===trainingVersion && attempt<40; attempt++){
+    await new Promise(resolve=>setTimeout(resolve,Math.min(250*(attempt+1),3000)));
+    if(version!==trainingVersion) return;
+    let trace;
+    try{
+      const response = await fetch('/api/jobs/'+id+'/training',{cache:'no-store'});
+      if(!response.ok) throw Error();
+      trace = await response.json();
+    }catch{
+      trace = {status:'unavailable'};
+    }
+    if(version!==trainingVersion) return;
+    showTraining(trace);
+    if(!['queued','running'].includes(trace.status)) return;
+  }
+  if(version===trainingVersion)showTraining({status:'unavailable'});
+}
+
+function profileRows(samples){const target=$('profile-rows');target.replaceChildren();for(const item of samples||[]){const row=document.createElement('tr');row.classList.toggle('timing-slow',Number(item.wall_ms)>500);row.classList.toggle('timing-very-slow',Number(item.wall_ms)>1000);for(const v of [item.name,(item.wall_ms/1000).toFixed(3),(item.process_cpu_ms/1000).toFixed(3)]){const td=document.createElement('td');td.textContent=v;row.append(td)}target.append(row)}}
+function updateTextReview(current){
+  const textReview=$('text-review'), rows=current?.rows||[];
+  const hasFlags=rows.some(row=>row.cells?.name?.text_review_required!==undefined);
+  const textSuspects=hasFlags ? rows.filter(row=>row.kind==='product'&&row.cells?.name?.text_review_required).length : Number(current?.problem_text?.suspects)||0;
+  textReview.hidden=textSuspects<=0;
+  textReview.textContent=textSuspects>0 ? `Проверьте наименования: признаки возможной ошибки в ${textSuspects} строках.` : '';
+}
+function renderCorrectionLog(events,current){
+  const entries=$('correction-log-entries');
+  entries.replaceChildren();
+  updateTextReview(current);
+  $('correction-log-file').textContent=current?.processing_log_file ? `Файл журнала: ${current.processing_log_file}` : '';
+  for(const event of events||[]){
+    const entry=document.createElement('li');
+    entry.textContent=event.message||'';
+    entry.className=event.type||'';
+    entries.append(entry);
+  }
+  if(!entries.childElementCount){
+    const note=document.createElement('li');
+    note.textContent=current.cache?.hit?'Чек загружен из кеша. Повторное распознавание не запускалось.':'В журнале проверки нет записей.';
+    entries.append(note);
+  }
+  $('correction-log').hidden=false;
+}
+function cpuGraph(history,finished=false,elapsed=0){
+  const bars=$('cpu-graph-bars'),label=$('cpu-graph-label'),axis=$('cpu-graph-axis');
+  const samples=(history||[]).filter(x=>Number.isFinite(Number(x.elapsed_s))&&Number.isFinite(Number(x.system_cpu_percent)));
+  const duration=Math.max(0,Number(elapsed)||0,...samples.map(x=>Number(x.elapsed_s)));
+  const count=Math.ceil(duration*5),buckets=Array(count).fill(null);
+  for(const sample of samples){const i=Math.max(0,Math.min(count-1,Math.ceil(Number(sample.elapsed_s)*5)-1));if(count)buckets[i]=Number(sample.system_cpu_percent)}
+  const levels='▁▂▃▄▅▆▇█';bars.replaceChildren();
+  for(let i=count-1;i>=0;i--){
+    const value=buckets[i],bar=document.createElement('span');
+    bar.className='cpu-bar';bar.dataset.interval=String(i);
+    if(value===null){bar.textContent='\u00a0';bar.dataset.missing='true';bar.title='Нет замера';}
+    else{bar.textContent=levels[Math.min(7,Math.max(0,Math.floor(value/100*8)))];bar.dataset.cpu=String(value);bar.classList.add(value>=80?'cpu-high':value>=50?'cpu-medium':'cpu-low');bar.title=`${(i*.2).toFixed(1)}–${((i+1)*.2).toFixed(1)} с: ${value}%`;}
+    bars.append(bar);
+  }
+  bars.dataset.intervals=String(count);
+  const last=samples.at(-1);
+  label.textContent=last?`Нагрузка на ЦПУ ${Math.round(last.system_cpu_percent)}%`:'Нагрузка на ЦПУ —';
+  axis.textContent=`${duration.toFixed(1).replace(".",",")} с · шаг 0,2 с`;
+  bars.setAttribute('aria-label',`Загрузка ЦП: новые замеры слева, старые справа. ${duration.toFixed(2)} секунд, столбец 0,2 секунды. Пробел означает отсутствие замера. До 50% зеленый, 50–80% желтый, от 80% красный.`);
+  if(bars.parentElement)bars.parentElement.scrollLeft=0;
+}
+
+function showGridProfile(result){
+  renderCorrectionLog(result.processing_log,result);
+  const p=result.performance||{};
+  $('profile').hidden=false;
+  const percent=value=>Number.isFinite(value)?value+'%':'—';
+  $('cpu-summary').textContent=[
+    'Процесс: '+(p.process_cpu_ms==null?'—':(p.process_cpu_ms/1000).toFixed(2)+' с CPU'),
+    'Средняя загрузка: '+percent(p.cpu_core_equivalents==null?null:Math.round(p.cpu_core_equivalents*100)),
+    'Пик процесса: '+percent(p.peak_process_cpu_percent),
+    'Пик всего CPU: '+percent(p.peak_system_cpu_percent)
+  ].join(' · ');
+  cpuGraph(p.cpu_history,true,(p.wall_ms||0)/1000);
+  profileRows(p.samples);
+  const target=$('workspace-rows');
+  target.replaceChildren();
+  const add=(label,wall,cpu)=>{
+    if(wall==null)return;
+    const tr=document.createElement('tr');
+    for(const text of [label,(wall/1000).toFixed(3),cpu==null?'—':(cpu/1000).toFixed(3)]){
+      tr.append(node('td','',text));
+    }
+    target.append(tr);
+  };
+  add('Итого · обработка OCR и сетки',p.wall_ms,p.process_cpu_ms);
+  if(!result.cache?.hit){
+    add('Сетка · внутренний расчёт',result.geometry?.timings_ms?.internal_total);
+    add('До предварительного результата',result.e4_early_comparison?.first_elapsed_ms);
+  }
+  add('Чтение шапки параллельно со справочником',result.header_ms);
+  add('Сопоставление со справочником Торгсофт',result.matching_ms);
+  add('До сохранения электронного чека',result.elapsed_ms);
+  watchTraining(result.job_id);
 }
 function consume(event){
   if(event.id&&event.id<=state.lastEventId)return;
@@ -664,20 +790,20 @@ function consume(event){
   window.ReceiptUploadGate?.onPipeline(event);
   if(event.progress!==undefined)setProgress(event.progress);
   if(event.type==='stage'){renderWebProgress(event);}
-  else if(event.type==='phase'){setPhase(event.phase==='layout'&&event.progress<50?'geometry':event.phase,event.title);window.OcrActivity?.phase(event.phase,event.title);logEvent(event.title);}
-  else if(event.type==='artifact'){addArtifact(event.artifact);updateProgressPreview(event.artifact);logEvent(event.artifact.title);}
-  else if(event.type==='contour'){const asset=state.assets.get(event.target);if(asset){asset.contour=event.polygon;drawAsset(asset);}logEvent(event.title);}
+  else if(event.type==='phase'){setPhase(event.phase==='layout'&&event.progress<50?'geometry':event.phase,event.title);window.OcrActivity?.phase(event.phase,event.title);}
+  else if(event.type==='artifact'){addArtifact(event.artifact);updateProgressPreview(event.artifact);}
+  else if(event.type==='contour'){const asset=state.assets.get(event.target);if(asset){asset.contour=event.polygon;drawAsset(asset);}}
   else if(event.type==='region'){const asset=state.assets.get(event.target);if(asset){asset.region=event.box;drawAsset(asset);}}
-  else if(event.type==='boxes'){const asset=state.assets.get(event.target);if(asset){asset.boxes=event.boxes;drawAsset(asset); /* VISUAL_SYNC_V2: keep row cells during OCR */}logEvent(`${event.title}: ${event.boxes.length}`);}
-  else if(event.type==='cells'){const asset=state.assets.get(event.target);if(asset){asset.cells=event.cells;drawAsset(asset);}logEvent(`${event.title} · ${event.cells.length} ячеек`);}
+  else if(event.type==='boxes'){const asset=state.assets.get(event.target);if(asset){asset.boxes=event.boxes;drawAsset(asset); /* VISUAL_SYNC_V2: keep row cells during OCR */}}
+  else if(event.type==='cells'){const asset=state.assets.get(event.target);if(asset){asset.cells=event.cells;drawAsset(asset);}}
   else if(event.type==='header'){$('receipt-area').hidden=false;$('order-number').textContent=event.order_number?'№ '+event.order_number:'';$('receipt-date').textContent=event.date||'Дата не прочитана';}
   else if(event.type==='draft_rows'){window.OcrActivity?.rows(event.rows);if(event.pass_similarity!==undefined)state.passSimilarity=event.pass_similarity;const asset=state.assets.get('rectified');if(asset&&event.cells)asset.cells=event.cells;VisualSync.acceptDraft(event);state.rows=new Map(event.rows.map(row=>[row.row_id,row]));renderRows();$('receipt-meta').textContent='Черновик из OCR · названия ещё не сверены';}
-  else if(event.type==='row'){state.rows.set(event.row.row_id,event.row);renderRows();focusRow(event.row.row_id);logEvent(event.title);}
+  else if(event.type==='row'){state.rows.set(event.row.row_id,event.row);renderRows();focusRow(event.row.row_id);}
   else if(event.type==='visual'){VisualSync.handle(event);}
   else if(event.type==='numeric_overlay'){state.numericOverlay=event.cells||[];const asset=state.assets.get(event.target);if(asset)drawAsset(asset);}
-  else if(event.type==='message'){window.OcrActivity?.message(event.title);$('process-subtitle').textContent=event.title;logEvent(event.title);}
-  else if(event.type==='ui_status'){window.OcrActivity?.uiStatus(event);$('process-subtitle').textContent=event.title;if(event.rows_total||event.matched_products!==undefined)logEvent(window.OcrActivity ? document.getElementById('ocr-activity-details').textContent : event.title);}
-  else if(event.type==='complete'){finish(event.result);$('progress-preview-wrap').classList.remove('running');logEvent('Обработка завершена');}
+  else if(event.type==='message'){window.OcrActivity?.message(event.title);$('process-subtitle').textContent=event.title;}
+  else if(event.type==='ui_status'){window.OcrActivity?.uiStatus(event);$('process-subtitle').textContent=event.title;}
+  else if(event.type==='complete'){finish(event.result);$('progress-preview-wrap').classList.remove('running');}
   else if(event.type==='error'||event.type==='cancelled')showError(event.title||'Обработка отменена');
   if(!['complete','error','cancelled'].includes(event.type))followProcessing();
   // Per-cell transfers follow completed OCR boxes, independently of catalog matching.
@@ -698,7 +824,7 @@ async function upload(file){
   if(file.size>state.maxUpload){toast(`Максимальный размер фото — ${Math.floor(state.maxUpload/1024/1024)} МБ`);return;}
   if(file.type&&!['image/jpeg','image/png','image/webp'].includes(file.type)){toast('Выберите фотографию JPG, PNG или WEBP');return;}
   reset();$('cancel-receipt').hidden=false;VisualSync.begin();window.OcrActivity?.start();const token=state.token;window.ReceiptUploadGate?.begin(token);$('drop-zone').hidden=true;$('input-note').hidden=false;state.blob=URL.createObjectURL(file);
-  logEvent('Начало обработки: '+file.name);
+
   const preview=new Image();preview.src=state.blob;preview.onload=()=>{if(token===state.token&&!state.assets.has('original'))addArtifact({key:'original',role:'original',title:'Исходное фото',subtitle:file.name,url:preview.src,width:preview.naturalWidth,height:preview.naturalHeight});};
   $('process-title').textContent='Загружаем фотографию';$('process-subtitle').textContent=file.name;
   // Retain POST result so that Cancel can stop a job whose ID is not yet known.
@@ -814,7 +940,7 @@ async function loadJob(id,token){
     job.artifacts.filter(a=>a.key!=='rectified').forEach(artifact=>{addArtifact(artifact);updateProgressPreview(artifact);});for(const event of job.events||[])if(event.type==='stage'){state.lastEventId=Math.max(state.lastEventId,event.id||0);renderWebProgress(event);}setProgress(job.progress);
     if(job.status==='done'){
       finish(job.result);
-      logEvent('Восстановлен сохранённый результат: '+job.filename);
+
     }else if(job.status==='failed'||job.status==='cancelled')showError(job.error||'Обработка отменена');else{$('cancel-receipt').hidden=false;window.OcrActivity?.start();$('process-card').classList.add('busy');setPill('Обработка','processing');listen(id,token);}
   }catch{}
 }
@@ -822,7 +948,7 @@ async function restore(){
   if(TASK)return restoreTask();
 }
 document.querySelector('.app-header').addEventListener('click',event=>{
-  if(event.target.closest('.debug-toggle'))return;
+  if(event.target.closest('.debug-toggle, #job-reference'))return;
   if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
   event.preventDefault();location.assign('/');
 });
