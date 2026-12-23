@@ -84,7 +84,7 @@ body.debug-mode .debug-only[hidden]{display:none!important}
 #profile table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 #profile td,#profile th{border-bottom:1px solid #e2e8f0;padding:6px;text-align:left}
 #profile :is(td,th):not(:first-child){width:16%;text-align:right;white-space:nowrap}
-#profile-rows .timing-slow td:first-child,#profile-rows .timing-very-slow td{background:#fff1a8;color:#735600}
+#profile .timing-slow td{background:#fff1a8;color:#735600}
 #workspace-rows tr:first-child,#workspace-rows tr:last-child,#training-rows tr:first-child{background:#f1f6fc;font-weight:600}
 .result-heading .cpu-graph{flex:1 1 190px;max-width:100%;color:#536782;font:11px/1.35 system-ui}
 #cpu-graph-label{font-weight:600;font-size:12px}

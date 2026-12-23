@@ -509,6 +509,13 @@ async function saveEditedRow(){
 }
 // Browser clock includes upload, delivery and the automatic invoice workflow.
 let handoff=null;
+function highlightDuration(row,ms,title){
+  const limit=title?.startsWith('Подготовка и получение PDF')?1000:2000;
+  if(ms>limit){
+    row.classList.add('timing-slow');
+    row.title='Превышена норма '+limit/1000+' с';
+  }
+}
 function displayHandoff(data){
   const label=$('handoff-time'),rows=$('handoff-rows');
   rows.replaceChildren();
@@ -517,18 +524,28 @@ function displayHandoff(data){
   label.textContent=data.total==null?'Подготовка…':data.status+' · '+Math.round(data.total)+' мс';
   for(const [title,ms] of data.steps){
     const tr=document.createElement('tr');
+    highlightDuration(tr,ms,title);
     for(const value of [title,(ms/1000).toFixed(3),'—'])tr.append(node('td','',value));
     rows.append(tr);
   }
   if(data.total!=null)rows.lastChild.style.fontWeight='700';
 }
 function startHandoff(start){
-  const data={steps:[]};
+  const data={steps:[],cpu:[]};
+  const stream=new EventSource('/api/cpu/live');
+  stream.onmessage=event=>{
+    const value=Number(event.data);
+    if(handoff!==run||data.total!=null||!Number.isFinite(value))return;
+    const elapsed_s=(performance.now()-start)/1000;
+    data.cpu.push({elapsed_s,system_cpu_percent:value});
+    cpuGraph(data.cpu,false,elapsed_s);
+  };
   let last=start,closing=false;
   const run={
-    mark(title){
+    stopCpu(){stream.close();},
+    mark(title,duration){
       if(handoff!==run||data.total!=null)return;
-      const now=performance.now();
+      const now=duration==null?performance.now():Math.min(performance.now(),last+duration);
       data.steps.push([title,now-last]);
       last=now;
       displayHandoff(data);
@@ -541,6 +558,8 @@ function startHandoff(start){
         if(handoff!==run)return;
         run.mark('Разблокировка интерфейса');
         data.total=last-start;
+        run.stopCpu();
+        cpuGraph(data.cpu,true,data.total/1000);
         data.status=status;
         data.steps.push(['Итого до передачи управления · '+status,data.total]);
         displayHandoff(data);
@@ -550,9 +569,10 @@ function startHandoff(start){
   };
   handoff=run;
   displayHandoff(data);
+  $('cpu-graph-label').textContent='Нагрузка на ЦПУ · измеряем…';
 }
 function reset(){
-  handoff=null;displayHandoff(null);
+  handoff?.stopCpu();handoff=null;displayHandoff(null);
   $('cancel-receipt').hidden=true;
   state.numericOverlay=[];
   CellPhotoPreview.hide();
@@ -575,7 +595,7 @@ function reset(){
   document.querySelectorAll('[data-step]').forEach(step=>step.classList.remove('active','complete'));setProgress(0);setPill('Обработка','processing');
 }
 function showError(message){
-  handoff=null;displayHandoff(null);
+  handoff?.stopCpu();handoff=null;displayHandoff(null);
   $('cancel-receipt').hidden=true;
   window.ReceiptUploadGate?.failed(message);
   VisualSync.reset();
@@ -700,6 +720,7 @@ function showTraining(trace){
   const fragment = document.createDocumentFragment();
   function add(name, wall, cpu, bold=false){
     const tr = document.createElement('tr');
+    highlightDuration(tr,wall,name);
     const seconds = ms => ms == null ? '—' : (ms/1000).toFixed(4);
     for(const text of [name,seconds(wall),seconds(cpu)]){
       const td = document.createElement('td');
@@ -756,7 +777,7 @@ async function watchTraining(id){
   if(version===trainingVersion)showTraining({status:'unavailable'});
 }
 
-function profileRows(samples){const target=$('profile-rows');target.replaceChildren();for(const item of samples||[]){const row=document.createElement('tr');row.classList.toggle('timing-slow',Number(item.wall_ms)>500);row.classList.toggle('timing-very-slow',Number(item.wall_ms)>1000);for(const v of [item.name,(item.wall_ms/1000).toFixed(3),(item.process_cpu_ms/1000).toFixed(3)]){const td=document.createElement('td');td.textContent=v;row.append(td)}target.append(row)}}
+function profileRows(samples){const target=$('profile-rows');target.replaceChildren();for(const item of samples||[]){const row=document.createElement('tr');highlightDuration(row,item.wall_ms,item.name);for(const v of [item.name,(item.wall_ms/1000).toFixed(3),(item.process_cpu_ms/1000).toFixed(3)]){const td=document.createElement('td');td.textContent=v;row.append(td)}target.append(row)}}
 function updateTextReview(current){
   const textReview=$('text-review'), rows=current?.rows||[];
   const hasFlags=rows.some(row=>row.cells?.name?.text_review_required!==undefined);
@@ -815,13 +836,19 @@ function showGridProfile(result){
     'Пик процесса: '+percent(p.peak_process_cpu_percent),
     'Пик всего CPU: '+percent(p.peak_system_cpu_percent)
   ].join(' · ');
-  cpuGraph(p.cpu_history,true,(p.wall_ms||0)/1000);
+  if(!handoff){
+    let saved;
+    try{saved=JSON.parse(localStorage.getItem('handoff:'+result.job_id));}catch{}
+    if(saved?.cpu?.length)cpuGraph(saved.cpu,true,saved.total/1000);
+    else cpuGraph(p.cpu_history,true,(p.wall_ms||0)/1000);
+  }
   profileRows(p.samples);
   const target=$('workspace-rows');
   target.replaceChildren();
   const add=(label,wall,cpu)=>{
     if(wall==null)return;
     const tr=document.createElement('tr');
+    highlightDuration(tr,wall,label);
     for(const text of [label,(wall/1000).toFixed(3),cpu==null?'—':(cpu/1000).toFixed(3)]){
       tr.append(node('td','',text));
     }

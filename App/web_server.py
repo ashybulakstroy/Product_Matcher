@@ -2,6 +2,7 @@ r"""Local receipt workspace; binding defaults are OCR_WEB_HOST/OCR_WEB_PORT in .
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import json
 import logging
@@ -19,6 +20,7 @@ from time import perf_counter, time
 from urllib.parse import parse_qs, unquote, urlparse
 
 import cv2
+import psutil
 from pydantic import ValidationError
 
 from App.ocr.ocr_catalog_eval import PASS_SIMILARITY, ROOT
@@ -683,6 +685,8 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 return self.stock_summary()
             if path == "/api/training/status":
                 return self.send_json(store.pipeline.collector.stats if store.pipeline.collector else {})
+            if path == "/api/cpu/live":
+                return self.cpu_stream()
             if path == "/api/health":
                 return self.send_json(dict(ok=True, pass_similarity=PASS_SIMILARITY, max_upload_bytes=store.max_upload,
                                            exchange=True))
@@ -763,6 +767,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                     return self.send_json(dict(error='Фрагмент исходного фото пока недоступен'), 404)
                 return self.send_data(data, 'image/png')
             if suffix == "invoice":
+                started = perf_counter()
                 with job.condition:
                     if job.status != "done" or not job.result:
                         return self.send_json(dict(error="Дождитесь завершения распознавания."), 409)
@@ -775,6 +780,15 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 except Exception:
                     logging.exception("Invoice model request failed")
                     return self.send_json(dict(error="Счёт не построен: внутренняя ошибка расчёта."), 500)
+                if parse_qs(parts.query).get("preview") == ["1"]:
+                    # Render the exact snapshot returned to the UI, without a second catalog search.
+                    model["calculation_ms"] = (perf_counter() - started) * 1000
+                    try:
+                        pdf = invoice_service.render_invoice(model, model["revision"], model["token"])
+                        model["preview_pdf"] = base64.b64encode(pdf).decode("ascii")
+                    except Exception:
+                        logging.exception("Automatic invoice PDF failed")
+                        model["preview_pdf"] = None
                 return self.send_json(model)
             if suffix == "invoice.pdf":
                 query = parse_qs(parts.query)
@@ -808,6 +822,24 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
             attachment = filename if filename in {"receipt.csv", "receipt.json", "ocr_rectified.txt", "rectification_map.npz"} else None
             mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
             return self.send_data(data, mime, attachment=attachment)
+
+        def cpu_stream(self):
+            # Independent HTTP thread. The browser closes it on handoff or cancellation.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            deadline = perf_counter() + 300
+            interval = 0.05
+            try:
+                while perf_counter() < deadline:
+                    value = psutil.cpu_percent(interval=interval)
+                    interval = 0.2
+                    self.wfile.write(f"data: {value}\n\n".encode("ascii"))
+                    self.wfile.flush()
+            except (ConnectionError, OSError):
+                pass
 
         def events(self, job, query):
             try:

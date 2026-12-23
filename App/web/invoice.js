@@ -52,9 +52,9 @@ function badge(text,kind){
   const span=node('span','inv-badge '+(kind||''),text);return span;
 }
 
-async function fetchModel(){
+async function fetchModel(preview){
   try{
-    const response=await fetch(`/api/jobs/${INV.jobId}/invoice`);
+    const response=await fetch(`/api/jobs/${INV.jobId}/invoice${preview?'?preview=1':''}`);
     if(response.ok)return await response.json();
     let message='Счёт не построен';
     try{const data=await response.json();if(data&&data.error)message=data.error;}catch(error){}
@@ -477,21 +477,25 @@ async function refreshModel(){
   INV.busy=true;refresh();
   preparation('Ожидайте, идёт подготовка: подбираем номенклатуру 1С, рассчитываем суммы и проверяем счёт…');
   try{
-    const model=await fetchModel();
+    const calc=result()?.calculation;
+    const preview=!calc||(calc.validation_status??calc.status)==='match';
+    const model=await fetchModel(preview);
     if(revision!==INV.revision)return;
     if(!model?.generation)throw Error('Не удалось сформировать счёт.');
+    const pdf=model.preview_pdf;
+    delete model.preview_pdf;
     INV.model=model;INV.dirty=false;pickFromRows(model);refresh();
-    clock?.mark(stage);
+    clock?.mark(stage,model.calculation_ms);
     stage=null;
-    const calc=result()?.calculation;
-    if(calc&&(calc.validation_status??calc.status)!=='match'){
+    if(!preview){
       status='Нужна проверка, без PDF';
       clearPdf();
       preparation('Счёт подготовлен. Сначала проверьте числовые данные и итог чека; PDF можно открыть вручную.',false);
     }else{
       stage='Подготовка и получение PDF';
-      await loadPrintPreview(selectionPayload(),revision);
-      if(revision!==INV.revision)return;
+      if(!pdf)throw Error('Не удалось построить печатную форму PDF');
+      const bytes=Uint8Array.from(atob(pdf),c=>c.charCodeAt(0));
+      showPrintPreview(new Blob([bytes],{type:'application/pdf'}));
       clock?.mark(stage);
       stage=null;
       preparation('Подготовка завершена. Документ готов к просмотру. При наличии замечаний проверьте их перед передачей в 1С.',false);
@@ -518,6 +522,10 @@ async function loadPrintPreview(payload,revision=INV.revision){
   if(!response.ok)throw Error('Не удалось построить печатную форму PDF');
   const blob=await response.blob();
   if(jobId!==INV.jobId||revision!==INV.revision)return;
+  showPrintPreview(blob);
+}
+
+function showPrintPreview(blob){
   clearPdf();INV.pdfUrl=URL.createObjectURL(blob);
   const frame=$('invoice-print-preview');
   frame.src=INV.pdfUrl;
