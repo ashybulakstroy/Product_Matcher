@@ -507,7 +507,52 @@ async function saveEditedRow(){
   for(const [field,id] of [['quantity','edit-quantity'],['price','edit-price']])if($(id).value!==(row.cells[field]?.text))payload[field]=$(id).value;
   await sendEdit(payload);
 }
+// Browser clock includes upload, delivery and the automatic invoice workflow.
+let handoff=null;
+function displayHandoff(data){
+  const label=$('handoff-time'),rows=$('handoff-rows');
+  rows.replaceChildren();
+  label.hidden=!data;
+  if(!data)return;
+  label.textContent=data.total==null?'Подготовка…':data.status+' · '+Math.round(data.total)+' мс';
+  for(const [title,ms] of data.steps){
+    const tr=document.createElement('tr');
+    for(const value of [title,(ms/1000).toFixed(3),'—'])tr.append(node('td','',value));
+    rows.append(tr);
+  }
+  if(data.total!=null)rows.lastChild.style.fontWeight='700';
+}
+function startHandoff(start){
+  const data={steps:[]};
+  let last=start,closing=false;
+  const run={
+    mark(title){
+      if(handoff!==run||data.total!=null)return;
+      const now=performance.now();
+      data.steps.push([title,now-last]);
+      last=now;
+      displayHandoff(data);
+    },
+    complete(status){
+      if(closing||handoff!==run)return;
+      closing=true;
+      // Let synchronous receipt rendering and pending microtasks finish first.
+      queueMicrotask(()=>{
+        if(handoff!==run)return;
+        run.mark('Разблокировка интерфейса');
+        data.total=last-start;
+        data.status=status;
+        data.steps.push(['Итого до передачи управления · '+status,data.total]);
+        displayHandoff(data);
+        try{localStorage.setItem('handoff:'+run.id,JSON.stringify(data));}catch{}
+      });
+    }
+  };
+  handoff=run;
+  displayHandoff(data);
+}
 function reset(){
+  handoff=null;displayHandoff(null);
   $('cancel-receipt').hidden=true;
   state.numericOverlay=[];
   CellPhotoPreview.hide();
@@ -530,6 +575,7 @@ function reset(){
   document.querySelectorAll('[data-step]').forEach(step=>step.classList.remove('active','complete'));setProgress(0);setPill('Обработка','processing');
 }
 function showError(message){
+  handoff=null;displayHandoff(null);
   $('cancel-receipt').hidden=true;
   window.ReceiptUploadGate?.failed(message);
   VisualSync.reset();
@@ -575,11 +621,18 @@ function finish(result){
   stopTransferFlow();
   const previous=state.result;
   if(!previous)focusRow(null,true);
+  if(handoff&&!handoff.id){
+    handoff.id=result.job_id;
+    handoff.mark('От загрузки фото до получения чека в браузере');
+    if(!result.rows.length)handoff.complete('Без позиций');
+  }else if(!handoff){
+    try{displayHandoff(JSON.parse(localStorage.getItem('handoff:'+result.job_id)));}catch{displayHandoff(null);}
+  }
   state.result=result;window.dispatchEvent(new Event('receipt-result-updated'));state.stream?.close();state.stream=null;state.rows=new Map(result.rows.map(row=>[row.row_id,row]));renderRows();
   state.numericOverlay=numericProblemCells(result);
   const numericAsset=state.assets.get('rectified');if(numericAsset)drawAsset(numericAsset);
   $('empty-result').hidden=true;$('error-card').hidden=true;$('process-card').classList.remove('busy');setProgress(100);
-  $('process-title').textContent=result.finalized?'Чек проверен и готов':'Распознавание завершено';$('process-subtitle').textContent=`${productLabel(result.product_count)} · ${(result.elapsed_ms/1000).toFixed(1)} с · ${result.catalog_names.toLocaleString('ru-RU')} названий в справочнике`;
+  $('process-title').textContent=result.finalized?'Чек проверен и готов':'Распознавание завершено';$('process-subtitle').textContent=`${productLabel(result.product_count)} · до сохранения ${(result.elapsed_ms/1000).toFixed(1)} с · ${result.catalog_names.toLocaleString('ru-RU')} названий в справочнике`;
   setPill(result.finalized?'Чек проверен':result.can_finalize?'Можно утвердить':'Нужна проверка',result.finalized?'done':result.can_finalize?'done':'processing');
   document.querySelectorAll('[data-step]').forEach(step=>{step.classList.remove('active');step.classList.add('complete');});
   document.querySelectorAll('.image-card').forEach(card=>card.classList.remove('active-operation'));
@@ -823,7 +876,7 @@ async function upload(file){
   if(!file)return;
   if(file.size>state.maxUpload){toast(`Максимальный размер фото — ${Math.floor(state.maxUpload/1024/1024)} МБ`);return;}
   if(file.type&&!['image/jpeg','image/png','image/webp'].includes(file.type)){toast('Выберите фотографию JPG, PNG или WEBP');return;}
-  reset();$('cancel-receipt').hidden=false;VisualSync.begin();window.OcrActivity?.start();const token=state.token;window.ReceiptUploadGate?.begin(token);$('drop-zone').hidden=true;$('input-note').hidden=false;state.blob=URL.createObjectURL(file);
+  const started=performance.now();reset();startHandoff(started);$('cancel-receipt').hidden=false;VisualSync.begin();window.OcrActivity?.start();const token=state.token;window.ReceiptUploadGate?.begin(token);$('drop-zone').hidden=true;$('input-note').hidden=false;state.blob=URL.createObjectURL(file);
 
   const preview=new Image();preview.src=state.blob;preview.onload=()=>{if(token===state.token&&!state.assets.has('original'))addArtifact({key:'original',role:'original',title:'Исходное фото',subtitle:file.name,url:preview.src,width:preview.naturalWidth,height:preview.naturalHeight});};
   $('process-title').textContent='Загружаем фотографию';$('process-subtitle').textContent=file.name;

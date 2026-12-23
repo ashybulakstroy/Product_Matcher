@@ -471,33 +471,53 @@ function refresh(){
 
 async function refreshModel(){
   if(INV.busy)return;
+  const revision=INV.revision;
+  const clock=handoff?.id===INV.jobId?handoff:null;
+  let status='Готово',stage='Подбор 1С и расчёт счёта';
   INV.busy=true;refresh();
   preparation('Ожидайте, идёт подготовка: подбираем номенклатуру 1С, рассчитываем суммы и проверяем счёт…');
   try{
     const model=await fetchModel();
+    if(revision!==INV.revision)return;
     if(!model?.generation)throw Error('Не удалось сформировать счёт.');
     INV.model=model;INV.dirty=false;pickFromRows(model);refresh();
+    clock?.mark(stage);
+    stage=null;
     const calc=result()?.calculation;
     if(calc&&(calc.validation_status??calc.status)!=='match'){
+      status='Нужна проверка, без PDF';
       clearPdf();
       preparation('Счёт подготовлен. Сначала проверьте числовые данные и итог чека; PDF можно открыть вручную.',false);
     }else{
-      await loadPrintPreview(selectionPayload());
+      stage='Подготовка и получение PDF';
+      await loadPrintPreview(selectionPayload(),revision);
+      if(revision!==INV.revision)return;
+      clock?.mark(stage);
+      stage=null;
       preparation('Подготовка завершена. Документ готов к просмотру. При наличии замечаний проверьте их перед передачей в 1С.',false);
     }
   }catch(error){
+    if(revision!==INV.revision)return;
+    status='Ошибка подготовки счёта';
+    if(stage)clock?.mark(stage+' · ошибка');
     preparation('Подготовка не завершена: '+error.message+' Нажмите «Предпросмотр PDF», чтобы повторить.',false,true);
-  }finally{INV.busy=false;refresh();}
+  }finally{
+    INV.busy=false;
+    if(revision===INV.revision){
+      refresh();
+      clock?.complete(status);
+    }else if(INV.jobId)refreshModel();
+  }
 }
 
-async function loadPrintPreview(payload){
+async function loadPrintPreview(payload,revision=INV.revision){
   preparation('Ожидайте, идёт подготовка: создаём печатную форму PDF итогового документа…');
   const jobId=INV.jobId;
   const response=await fetch(`/api/jobs/${jobId}/invoice/preview-pdf`,{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   if(!response.ok)throw Error('Не удалось построить печатную форму PDF');
   const blob=await response.blob();
-  if(jobId!==INV.jobId)return;
+  if(jobId!==INV.jobId||revision!==INV.revision)return;
   clearPdf();INV.pdfUrl=URL.createObjectURL(blob);
   const frame=$('invoice-print-preview');
   frame.src=INV.pdfUrl;
