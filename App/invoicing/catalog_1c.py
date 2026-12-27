@@ -287,6 +287,10 @@ def catalog(directory=None, *, database_id=None):
             failed['stock_source']='json_error'
             return failed
         return result
+    if directory.resolve() == CATALOG_DIR.resolve():
+        result = _index([], ['Нет JSON-снимка остатков выбранной базы 1С. Обновите остатки склада.'], ())
+        result['stock_source'] = 'json_error'
+        return result
     signature=tuple((str(p.resolve()),p.stat().st_mtime_ns,p.stat().st_size)
                     for p in sorted(directory.rglob('*'))
                     if p.is_file() and p.suffix.lower() in {'.xls','.xlsx','.csv'} and not p.name.startswith('~$'))

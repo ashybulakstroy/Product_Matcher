@@ -19,8 +19,6 @@ from App.matching.ranking import _price
 from App.matching.engine import build_algorithm_result as _build_algorithm_result, match as match_debug_payload
 
 
-BASE_DIR = Path(__file__).resolve().parents[1]
-STOCK_FILE = BASE_DIR / "data" / "reference" / "1c_ref" / "catalog_1c_current_buh_kz_01_01e211419c01.json"
 STATIC_ROOT = Path(__file__).resolve().parent / "web"
 
 HTML_PAGE = """
@@ -81,11 +79,15 @@ HTML_PAGE = """
             <input id="min_stock" type="number" min="0" value="3" />
           </div>
         </div>
+        <div id="stock-database-panel" hidden>
+          <label for="stock-database">База остатков 1С</label>
+          <select id="stock-database"><option value="">Выберите базу</option></select>
+        </div>
         <details style="margin-top:14px; border:1px solid #d1d5db; border-radius:8px; padding:10px 12px;">
           <summary style="cursor:pointer; color:#51617b;">Настройки поиска</summary>
         <label style="margin-top:12px;font-weight:400"><input type="checkbox" id="price-search" style="width:auto"> По цене: от 75% указанной цены и выше. Название необязательно.</label>
-        <fieldset id="category-controls" disabled style="margin:12px 0 0;padding:0;border:0;max-width:760px;">
-          <label for="category-query">Категория товара — для поиска по цене</label>
+        <fieldset id="category-controls" style="margin:12px 0 0;padding:0;border:0;max-width:760px;">
+          <label for="category-query">Категория товара</label>
           <div style="display:flex;gap:6px"><input id="category-query" list="category-options" autocomplete="off" placeholder="Все категории — начните вводить название" /><button type="button" id="clear-category" aria-label="Очистить категорию" style="width:auto">×</button></div>
           <datalist id="category-options"></datalist>
           <p id="category-status" class="small" style="margin-top:5px">Загружаем категории…</p>
@@ -374,7 +376,7 @@ HTML_PAGE = """
             target.searchParams.set('min_stock',String(filters.min_stock));target.searchParams.set('price_search','1');target.searchParams.set('sort',filters.sort||'asc');
             for(const part of parts)target.searchParams.append('category',part);
             const context=new URLSearchParams(location.search);
-            for(const key of ['job_id','picker','source_name','source_price'])if(context.has(key))target.searchParams.set(key,context.get(key));
+            for(const key of ['job_id','database_id','picker','source_name','source_price'])if(context.has(key))target.searchParams.set(key,context.get(key));
             const link=document.createElement('a');link.href=target.href;link.textContent=category;
             link.title='Показать товары этой категории с текущими условиями поиска';
             row.insertCell().append(link);
@@ -457,7 +459,7 @@ HTML_PAGE = """
         const response = await fetch('/analog', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query, price, min_stock, top_n, price_search:priceMode, category:priceMode?category:null, sort, page:pageNumber, job_id:new URLSearchParams(location.search).get('job_id'), algorithm_id: algorithm_id === 'all' ? null : algorithm_id, parallel: document.getElementById('parallel-search').checked })
+          body: JSON.stringify({ query, price, min_stock, top_n, price_search:priceMode, category, sort, page:pageNumber, database_id:new URLSearchParams(location.search).get('database_id'), job_id:new URLSearchParams(location.search).get('job_id'), algorithm_id: algorithm_id === 'all' ? null : algorithm_id, parallel: document.getElementById('parallel-search').checked })
         });
 
         const data = await response.json();
@@ -485,19 +487,42 @@ HTML_PAGE = """
           if(params.has(key))document.getElementById(id).value=params.get(key);
         }
         const priceCheckbox=document.getElementById('price-search');
-        const updateCategoryAvailability=()=>{document.getElementById('category-controls').disabled=!priceCheckbox.checked;};
-        priceCheckbox.addEventListener('change',updateCategoryAvailability);
         document.getElementById('clear-category').addEventListener('click',()=>{document.getElementById('category-query').value='';document.getElementById('category-query').focus();});
-        const categoryUrl='/api/stock/categories'+(params.get('job_id')?'?job_id='+encodeURIComponent(params.get('job_id')):'');
-        fetch(categoryUrl).then(async response=>{const data=await response.json();if(!response.ok)throw Error(data.error||'Категории недоступны');categoryOptions=data.options||[];const list=document.getElementById('category-options');for(const option of categoryOptions){const element=document.createElement('option');element.value=option.label;list.append(element);}document.getElementById('category-status').textContent='Введите слово для поиска по всем уровням категорий или выберите полный путь. Для поиска алгоритмами поле не применяется.';}).catch(error=>{document.getElementById('category-status').textContent='Категории недоступны: '+error.message;});
+        const categoryParams=new URLSearchParams();
+        for(const key of ['job_id','database_id']){
+          if(params.get(key))categoryParams.set(key,params.get(key));
+        }
+        fetch('/api/stock/categories?'+categoryParams).then(async response=>{
+          const data=await response.json();
+          const databases=data.databases||[];
+          if(!params.get('job_id') && (databases.length>1 || (!response.ok && databases.length))){
+            const selector=document.getElementById('stock-database');
+            for(const id of databases)selector.add(new Option(id,id));
+            selector.value=params.get('database_id')||'';
+            selector.onchange=()=>{
+              if(!selector.value)return;
+              const target=new URL(location.href);
+              target.searchParams.set('database_id',selector.value);
+              target.searchParams.delete('category');
+              for(const [key,id] of [['query','query'],['price','query-price'],['min_stock','min_stock']]){
+                target.searchParams.set(key,document.getElementById(id).value);
+              }
+              if(priceCheckbox.checked)target.searchParams.set('price_search','1');
+              else target.searchParams.delete('price_search');
+              location.assign(target.href);
+            };
+            document.getElementById('stock-database-panel').hidden=false;
+          }
+          if(!response.ok)throw Error(data.error||'Категории недоступны');
+          categoryOptions=data.options||[];const list=document.getElementById('category-options');for(const option of categoryOptions){const element=document.createElement('option');element.value=option.label;list.append(element);}document.getElementById('category-status').textContent='Введите название категории, синоним из справочника или выберите путь. Фильтр действует в обоих режимах.';}).catch(error=>{document.getElementById('category-status').textContent='Категории недоступны: '+error.message;});
         document.getElementById('clear-query').addEventListener('click',()=>{const input=document.getElementById('query');input.value='';input.focus();});
         if(params.get('price_search')==='1'){
           const category=params.getAll('category');
-          priceCheckbox.checked=true;updateCategoryAvailability();
+          priceCheckbox.checked=true;
           document.getElementById('category-query').value=category.join(' → ');
           runMatch(1,{query:params.get('query')||'',price:params.get('price')||'',
             min_stock:Number(params.get('min_stock')||0),category:category.length?category:null,sort:params.get('sort')==='desc'?'desc':'asc'});
-        }else{updateCategoryAvailability();if(params.get('query')?.trim())runMatch();}
+        }else{if(params.get('query')?.trim())runMatch();}
         const input = document.getElementById('query');
         if (input) {
           input.addEventListener('keydown', function (event) {
@@ -676,36 +701,28 @@ FULL_RESULTS_PAGE = """
 """
 
 
-def load_stock_items(min_stock: int = 0):
-    if not STOCK_FILE.exists():
-        return []
-    with STOCK_FILE.open("r", encoding="utf-8") as f:
-        payload = json.load(f)
-    items = payload.get("items") or []
-    result = []
-    for item in items:
-        qty_raw = item.get("stock_quantity")
-        if qty_raw is None:
-            qty_raw = item.get("quantity")
-        if qty_raw is None:
-            qty_raw = item.get("qty")
-        if qty_raw is not None:
-            try:
-                qty_value = float(qty_raw)
-            except (TypeError, ValueError):
-                qty_value = 0
-        else:
-            qty_value = 0
-        if min_stock and qty_value < min_stock:
-            continue
-        result.append({
-            "id": item.get("code") or item.get("uuid"),
-            "code": item.get("code"),
-            "name": item.get("name") or item.get("code", ""),
-            "quantity": qty_value,
-            "accounting_price": item.get("accounting_price"),
-        })
-    return result
+def _stock_snapshot(database_id=None, min_stock=0):
+    from App.invoicing import catalog_1c
+    from App.invoicing.matching_bridge import validate_database
+    if database_id is not None and not isinstance(database_id, str):
+        raise ValueError('Некорректный идентификатор базы 1С')
+    with catalog_1c.catalog_scope(database_id or None) as index:
+        if index.get('stock_source') != 'json':
+            raise ValueError(next(iter(index.get('errors', [])), 'Нет снимка остатков 1С'))
+        validate_database(index, database_id or None)
+        rows = []
+        for item in index['items']:
+            qty = float(item.get('stock_quantity') or 0)
+            if min_stock and qty < min_stock:
+                continue
+            price = item.get('accounting_price')
+            rows.append(dict(id=item['id'], code=item['code'], name=item['name'],
+                             quantity=qty, accounting_price=float(price) if price is not None else None))
+        return rows, index['database_id']
+
+
+def load_stock_items(min_stock: int = 0, database_id=None):
+    return _stock_snapshot(database_id, min_stock)[0]
 
 
 def price_search(query, minimum_price, stock, min_stock=0):
@@ -777,36 +794,46 @@ class MatchingDebugHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def category_stock(self, job_id=None):
-        if job_id and hasattr(self, 'invoice_context'):
+    def send_error_json(self, message):
+        data = json.dumps({'error': message}, ensure_ascii=False).encode('utf-8')
+        self.send_response(400)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def category_stock(self, job_id=None, database_id=None):
+        if job_id:
+            if not hasattr(self, 'invoice_context'):
+                raise ValueError('Нет доступа к контексту задания')
             job = self.server.store.get(job_id)
             if job is None:
                 raise ValueError('Обработка не найдена')
-            from App.invoicing import catalog_1c
-            from App.invoicing.matching_bridge import validate_database
-            database = self.invoice_context(job)
-            with catalog_1c.catalog_scope(database) as index:
-                validate_database(index, database)
-                return ([dict(item, quantity=float(item.get('stock_quantity') or 0),
-                              accounting_price=float(item['accounting_price']) if item.get('accounting_price') is not None else None)
-                         for item in index['items']], index.get('database_id'))
-        stock = load_stock_items()
-        try:
-            database = json.loads(STOCK_FILE.read_text(encoding='utf-8')).get('database_id')
-        except (OSError, ValueError):
-            database = None
-        return stock, database
+            database_id = self.invoice_context(job)
+        return _stock_snapshot(database_id)
 
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/stock/categories":
             from App.invoicing.category_index import options
+            params = parse_qs(parsed.query)
+            job_id = (params.get('job_id') or [None])[0]
+            from App.invoicing import catalog_1c, stock_sync
+            databases = []
             try:
-                stock, database = self.category_stock((parse_qs(parsed.query).get('job_id') or [None])[0])
+                if not job_id:
+                    paths = stock_sync.paths(catalog_1c.CATALOG_DIR)
+                    for path in (paths if len(paths) > 1 or params.get('database_id') else ()):
+                        try:
+                            databases.append(stock_sync.read(path)['database_id'])
+                        except stock_sync.StockSyncError:
+                            continue
+                stock, database = self.category_stock(job_id, (params.get('database_id') or [None])[0])
                 result = {'options': options(stock, database)}
                 status = 200
-            except (ValueError, OSError) as error:
+            except (ValueError, OSError, stock_sync.StockSyncError) as error:
                 result, status = {'error': str(error)}, 400
+            result['databases'] = databases
             data = json.dumps(result, ensure_ascii=False).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -904,7 +931,7 @@ class MatchingDebugHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         checked = payload.get("checked") or payload.get("checked_products") or []
-        stock = payload.get("stock") or payload.get("stock_products") or []
+        stock = []
         query = payload.get("query")
         algorithm_id = payload.get("algorithm_id") or payload.get("algorithm")
         algorithms = payload.get("algorithms")
@@ -915,18 +942,21 @@ class MatchingDebugHandler(BaseHTTPRequestHandler):
         top_n = int(payload.get("top_n", 10) or 10)
         min_stock = float(payload.get("min_stock", 3) or 0)
 
-        scoped_stock = None
-        database_id = None
-        if payload.get('job_id') and hasattr(self, 'invoice_context'):
-            try:
-                scoped_stock, database_id = self.category_stock(payload['job_id'])
-            except ValueError as error:
-                return self.send_json({'error': str(error)}, 400)
+        # Only an isolated test request may provide its own fixtures.
+        if parsed.path == '/api/matching/test' and not any(payload.get(k) for k in
+                ('job_id', 'database_id', 'category', 'price_search', 'query')):
+            stock = payload.get('stock') or payload.get('stock_products') or []
+        try:
+            database_id = None
+            if not stock:
+                stock, database_id = self.category_stock(payload.get('job_id'), payload.get('database_id'))
+        except (ValueError, OSError) as error:
+            self.send_error_json(str(error))
+            return
+        scoped_stock = stock
         if payload.get('price_search'):
             try:
                 from App.invoicing.category_index import filter_stock
-                if scoped_stock is None:
-                    scoped_stock, database_id = self.category_stock()
                 stock = filter_stock(scoped_stock, database_id, payload.get('category'))
                 result = price_catalog_page(query, payload.get('price'), stock, min_stock, payload.get('page', 1), payload.get('sort', 'asc'))
                 from App.invoicing.category_index import assignments, UNCLASSIFIED
@@ -946,7 +976,6 @@ class MatchingDebugHandler(BaseHTTPRequestHandler):
 
         if query and not checked:
             checked = [{"id": "manual_input", "name": query, "price": payload.get("price")}]
-            stock = scoped_stock if scoped_stock is not None else load_stock_items(min_stock=0)
 
         if not checked:
             self.send_response(400)
@@ -955,10 +984,12 @@ class MatchingDebugHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"status": "bad_request", "error": "checked_is_required"}, ensure_ascii=False).encode("utf-8"))
             return
 
-        if not stock:
-            stock = scoped_stock if scoped_stock is not None else load_stock_items(min_stock=0)
-
         try:
+            if payload.get('category'):
+                from App.invoicing.category_index import filter_stock
+                stock = filter_stock(stock, database_id, payload['category'])
+                if not stock:
+                    raise ValueError('В выбранной категории нет товаров')
             result = match_debug_payload(checked, stock, top_n=top_n, min_stock=min_stock,
                                          algorithm_id=algorithm_id, algorithms=algorithms,
                                          parallel=payload.get("parallel", True))

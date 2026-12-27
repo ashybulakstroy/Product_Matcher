@@ -68,7 +68,10 @@
 .inv-row-known{font-size:12.5px;color:#43526b}
 .inv-row-body{display:flex;flex-direction:column;gap:8px;margin:0 11px 10px;padding-top:8px;border-top:1px dashed var(--line)}
 .inv-search{width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:13px;background:#fff}
-.inv-options{display:flex;flex-direction:column;gap:5px}
+.inv-options{display:flex;flex-direction:column;gap:5px;max-height:50vh;overflow-y:auto}
+.inv-options>.inv-option{flex-shrink:0}
+.inv-ai-tools .button[aria-pressed="true"]{background:#164d91;color:white;border-color:#164d91}
+.inv-row-body>.inv-choice-hint[role=status]{font-size:14px;font-weight:600;color:#164d91}
 .inv-option{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:#fbfcfe;text-align:left}
 .inv-option:hover{border-color:var(--blue);background:var(--blue-light)}
 .inv-option-name{font-size:13px;font-weight:600}

@@ -200,6 +200,12 @@ def _row_candidates(row: dict, *, allow_analog_fallback=True, database_id=None) 
                 candidate[field]=card.get(field)
     for key in ('items', 'remembered'):
         result[key] = sort_candidate_ties([candidate for candidate in result[key] if sufficient_stock(candidate, row.get('quantity'))], row.get('price'))[:10]
+    if allow_analog_fallback and not result['items'] and not result['remembered']:
+        from App.invoicing.name_fallback import suggestions
+        candidates = suggestions(result['query'], catalog(),
+                                 eligible=lambda c: sufficient_stock(c, row.get('quantity')))
+        result['items'] = (candidates if candidates and candidates[0].get('match_method') in ('functional_analog','category_analog')
+                           else sort_candidate_ties(candidates, row.get('price'))[:10])
     return result
 
 
@@ -393,11 +399,20 @@ def training_pairs_dir() -> Path:
 
 
 @with_catalog_snapshot
-def search_catalog_1c(query: str, limit: int = 20, *, database_id=None, required_quantity=None) -> dict:
+def search_catalog_1c(query: str, limit: int = 20, *, database_id=None, required_quantity=None, semantic=False, analog_only=False) -> dict:
     from App.invoicing.catalog_1c import search_catalog
-    result = search_catalog(query or "", limit=max(limit, len(catalog()['items'])) if required_quantity is not None else limit)
+    from App.invoicing.name_fallback import suggestions
+    if semantic or analog_only:
+        result = {"items": [], "errors": catalog().get("errors", [])}
+    else:
+        result = search_catalog(query or "", limit=max(limit, len(catalog()['items'])) if required_quantity is not None else limit)
     if required_quantity is not None:
         result['items'] = [item for item in result['items'] if sufficient_stock(item, required_quantity)][:limit]
+    if not result['items'] and query:
+        candidates = suggestions(query, catalog(), force=semantic or analog_only, analog_only=analog_only,
+                                 eligible=lambda c: required_quantity is None or sufficient_stock(c, required_quantity))
+        result['items'] = (candidates if analog_only or (candidates and candidates[0].get('match_method') in ('functional_analog','category_analog'))
+                           else candidates[:limit])
     return {"items": _plain(result["items"]), "errors": result["errors"]}
 
 

@@ -125,34 +125,71 @@ function renderRow(item,index){
     const required=Number(String(item.source_quantity??'').replace(',','.'));
     return option.stock_quantity!=null&&Number.isFinite(stock)&&Number.isFinite(required)&&required>0&&stock>=required;
   };
-  const draw=options=>{
-    const shown=options.filter(hasStock).slice(0,10);
+  const draw=(options,explicit=false)=>{
+    const ranked=options.some(o=>['functional_analog','category_analog'].includes(o.match_method)||o.requires_review);
+    const available=options.filter(hasStock);
+    const shown=ranked||explicit?available:available.slice(0,10);
     const selected=INV.picks.get(rowKey)||(item.match_status!=='unmatched'?item:null);
     if(selected?.name&&hasStock(selected)&&!shown.some(option=>sameCandidate(option,selected))){
-      shown.unshift({...selected,rowId:item.row_id,sourceQuantity:item.source_quantity,origin:'current'});
+      if(!ranked&&!explicit)shown.unshift({...selected,rowId:item.row_id,sourceQuantity:item.source_quantity,origin:'current'});
     }
     list.replaceChildren();for(const option of shown)list.append(optionButton(option,item));
-    if(!shown.length)list.append(node('p','inv-choice-hint','Аналогов с достаточным остатком нет. Требуется: '+qty(item.source_quantity)));
+    list.scrollTop=0;
+    if(!shown.length&&!explicit)list.append(node('p','inv-choice-hint','Аналогов с достаточным остатком нет. Требуется: '+qty(item.source_quantity)));
+    return shown.length;
   };
   const choiceHint=node('p','inv-choice-hint','Нажмите на строку аналога, чтобы выбрать его. Синий фон отмечает текущий выбор.');
-  body.append(choiceHint);
-  let timer=null;
-  search.addEventListener('input',()=>{
-    clearTimeout(timer);const query=search.value.trim();
+  choiceHint.setAttribute('role','status');
+  const semanticButton=node('button','button button-white','По смыслу');
+  semanticButton.type='button';
+  semanticButton.title='Искать по характеристикам из поля поиска или названия в чеке';
+  let timer=null, searchVersion=0;
+  const analogButton=node('button','button button-white','Аналоги');
+  analogButton.type='button';
+  analogButton.title='Сравнить похожие товары по характеристикам';
+  const runSearch=(semantic=false,analogs=false)=>{
+    const version=++searchVersion;
+    clearTimeout(timer);
+    const query=search.value.trim()||(semantic?item.source_name||'':'');
+    const mode=analogs?'Аналоги':semantic?'По смыслу':'Поиск';
+    semanticButton.setAttribute('aria-pressed',String(semantic&&!analogs));
+    analogButton.setAttribute('aria-pressed',String(analogs));
+    if(semantic){
+      list.replaceChildren();
+      aiTools.scrollIntoView({block:'nearest'});
+    }
+    choiceHint.textContent=analogs?'Ищу аналоги…':semantic?'Ищу по смыслу…':'Ищу в справочнике 1С…';
     timer=setTimeout(async()=>{
-      if(query.length<2){draw(invCandidates(item));return;}
+      if(query.length<2){draw(invCandidates(item));choiceHint.textContent='Введите название товара.';return;}
       try{
-        const response=await fetch('/api/catalog-1c?q='+encodeURIComponent(query)+'&required_quantity='+encodeURIComponent(item.source_quantity??'')+(TASK?'&task_id='+encodeURIComponent(TASK.id):''));
-        if(!response.ok)return;
-        const data=await response.json();
+        const response=await fetch('/api/catalog-1c?q='+encodeURIComponent(query)+'&required_quantity='+encodeURIComponent(item.source_quantity??'')+(TASK?'&task_id='+encodeURIComponent(TASK.id):'')+(analogs?'&analogs=1':semantic?'&semantic=1':''));
+        const data=await response.json().catch(()=>null);
+        if(!response.ok||!data)throw Error(data?.error||'Ошибка ответа сервера ('+response.status+')');
+        if(version!==searchVersion)return;
         const fresh=(data.items||[]).map(entry=>({rowId:item.row_id,sourceQuantity:item.source_quantity,
-          origin:'search',code:entry.code,name:entry.name,unit:entry.unit,service:entry.service,
+          origin:entry.origin||'search',match_method:entry.match_method,reasons:entry.reasons,code:entry.code,name:entry.name,unit:entry.unit,service:entry.service,
           stock_quantity:entry.stock_quantity,accounting_price:entry.accounting_price,catalog_id:entry.id,score:entry.score}));
+        if(semantic){
+          const error=data.errors?.[0];
+          const count=draw(fresh,true);
+          choiceHint.textContent=mode+' · «'+query+'» · '+(count
+            ? 'Найдено вариантов: '+count+'. Проверьте характеристики.'
+            : error||'Нет вариантов с достаточным остатком. Требуется: '+qty(item.source_quantity));
+          if(details.open&&document.activeElement=== (analogs?analogButton:semanticButton)){
+            (list.firstElementChild||choiceHint).scrollIntoView({block:'nearest',behavior:'instant'});
+          }
+          return;
+        }else{
+          choiceHint.textContent=fresh.length?'Выберите подходящий товар.':'Товары с достаточным остатком не найдены.';
+        }
         draw(fresh);
-      }catch(error){/* поиск недоступен — показанные кандидаты остаются */}
-    },300);
-  });
-  body.append(search,list);
+      }catch(error){if(version===searchVersion)choiceHint.textContent=mode+' · Поиск недоступен. '+error.message;}
+    },semantic?0:300);
+  };
+  search.addEventListener('input',()=>runSearch());
+  semanticButton.addEventListener('click',()=>runSearch(true));
+  analogButton.addEventListener('click',()=>runSearch(true,true));
+  body.append(search);
   // OCR_ANALOG_BRIDGE_V1: suggestions stay local until explicit save.
   if(!INV.analogs.has(rowKey))INV.analogs.set(rowKey,{busy:false,options:null,message:''});
   const aiState=INV.analogs.get(rowKey);
@@ -244,7 +281,7 @@ function renderRow(item,index){
     }
   };
   aiVote.addEventListener('click',()=>runAI('vote'));
-  updateAI();aiTools.append(aiVote,aiSearch,aiStatus);body.append(aiTools);
+  updateAI();aiTools.append(semanticButton,analogButton,aiVote,aiSearch,aiStatus);body.append(aiTools,choiceHint,list);
   const picked=INV.picks.get(String(item.row_id));
   if(picked)body.append(selectionBar(item,picked));
   draw(aiState.options?.length?aiState.options:invCandidates(item));
@@ -310,6 +347,7 @@ function optionButton(option,item){
   }
   button.append(node('span','inv-option-name',option.name||'—'),
                 node('span','inv-option-meta',[
+                  option.origin==='name_fallback'?'По смыслу · '+(option.reasons||[]).join(', '):
                   option.origin==='analog_vote'?`Голосование: ${option.votes??0} голосов, ${option.vote_pct??0}% · ${(option.voters||[]).join(', ')}`:option.origin==='ai_matching'?'ИИ-сопоставление':option.origin==='proposal'?'в предложениях':option.origin==='remembered'?'подтверждено ранее':'справочник',
                   option.code?'код '+option.code:null,
                   option.unit?option.unit:null,
