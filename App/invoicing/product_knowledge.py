@@ -243,12 +243,44 @@ def _pipe_analogs(search, cards, names, snapshot):
                         requires_review=True, score=score, reasons=reasons)
 
 
+def _hose_analogs(name, cards):
+    """Document alternatives only. A nominal marking does not prove thread compatibility."""
+    external = bool(re.search(r'\bпапа\b', name, re.I))
+    internal = bool(re.search(r'\bмама\b', name, re.I))
+    size = re.search(r'ø\s*(\d+)\b', name, re.I)
+    for pos, card in enumerate(cards):
+        text = card['name'].lower().replace('ё','е')
+        fitting = re.search(r'\bштуцер\w*\b', text)
+        if not fitting and not ('шланг' in text and re.search(r'соединител|муфт|адаптер', text)):
+            continue
+        score = 36 if fitting else 22
+        reasons = ['Штуцер' if fitting else 'Соединение шланга']
+        if re.search(r'адаптер|переходник', text):
+            score += 5
+        side = re.search(r'\b(внешн|наружн|внутр)\w*\s+резьб', text)
+        if side:
+            outside = side[1] != 'внутр'
+            reasons.append('Наружная резьба' if outside else 'Внутренняя резьба')
+            if external or internal:
+                score += 18 if outside == external else -8
+        if size and re.search(r'(?:ø|ду|dn)\s*'+size[1]+r'\b', text):
+            score += 15
+        else:
+            reasons.append('Размер требует проверки')
+        reasons.insert(0, f'Аналог по документам · сходство {score} из 100')
+        yield pos, dict(card, origin='name_fallback', match_method='functional_analog',
+                        requires_review=True, score=score, reasons=reasons)
+
+
 def analogs(query, cards, snapshot):
+    from .attribute_rank import adjustment
     from .name_fallback import profile
     source = source_card(query, snapshot)
     name = source['GoodName'] if source else query
     search = (source or {}).get('search_profile', {})
     info = _describe(name, snapshot)
+    if not info and re.search(r'\b[её]рш\b.*\b(?:мама|папа|муфта)\b', name, re.I):
+        info = _describe(re.sub(r'\b[её]рш\b', 'Ёрж', name, flags=re.I), snapshot)
     if not info and search.get('type_id') and search.get('type'):
         info = search['type_id'], search['type'], {}
     hinted = not info
@@ -338,6 +370,11 @@ def analogs(query, cards, snapshot):
             active = {k:v for k,v in parts.items() if v is not None}
             score = round(100 * sum(weights[k]*v for k,v in active.items()) /
                           sum(weights[k] for k in active), 2)
+            delta, details = adjustment(name, candidate)
+            if details and other == tid:
+                change = delta * (100-score)/100 if delta > 0 else delta
+                score = round(max(0, min(100, score + change)), 2)
+                differences.extend(details)
             reasons = [f'Аналог по документам · сходство {score:g} из 100',target_label]
             if evidence:
                 reasons.append(evidence)
@@ -347,6 +384,10 @@ def analogs(query, cards, snapshot):
                                reasons=reasons, expanded_profile=bool(evidence))
     if search.get('family') == 'Трубопроводные фитинги':
         for pos, item in _pipe_analogs(search, cards, names, snapshot):
+            if pos not in ranked or ranked[pos]['score'] < item['score']:
+                ranked[pos] = item
+    if tid == 'T0948':
+        for pos, item in _hose_analogs(name, cards):
             if pos not in ranked or ranked[pos]['score'] < item['score']:
                 ranked[pos] = item
     return sorted(ranked.values(),key=lambda c: -c['score'])

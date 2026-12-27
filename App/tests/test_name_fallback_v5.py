@@ -103,3 +103,33 @@ def test_category_evidence_is_not_a_confirmed_type():
     s = k.source_card("Узор Бабочка", k.version())["search_profile"]
     assert s["needs_type_review"] and s["purpose_source"] == "category_hint"
     assert s["related_type_ids"] and not s.get("type_id")
+
+@pytest.mark.skipif(not fallback.knowledge.FILE.exists(), reason="Requires local product catalog")
+def test_ring_auto_selection_and_explicit_modes(monkeypatch):
+    from App.invoicing import catalog_1c
+    name = "Кольцо LTM Ø25/15"
+    concrete = dict(name="Кольцо бетонное круглое д.2 м")
+    fitting = dict(name="Кольцо LTM Ø25/15")
+    assert catalog_1c.automatic_candidates(name, [concrete, fitting]) == [fitting]
+    assert catalog_1c.automatic_candidates(concrete["name"], [concrete]) == [concrete]
+    monkeypatch.setattr(fallback, "_legacy", lambda *a, **kw: [])
+    monkeypatch.setattr(fallback, "_semantic", lambda *a: [])
+    monkeypatch.setattr(fallback.knowledge, "analogs", lambda *a: [fitting])
+    index = {"items": [fitting]}
+    assert fallback.suggestions(name, index, force=True, semantic_only=True) == []
+    assert fallback.suggestions(name, index, force=True, analog_only=True) == [fitting]
+    assert fallback.suggestions(name, index, force=True) == [fitting]
+
+@pytest.mark.skipif(not fallback.knowledge.FILE.exists(), reason="Requires local product catalog")
+def test_hose_fitting_not_selected_by_color():
+    from App.invoicing.catalog_1c import automatic_candidates
+    source = "Ёрж Ø15 папа чёрный"
+    cards = [dict(name=n, match_method="default_fallback", id=i) for i, n in enumerate([
+        "Агрол черный 15", "Черный пластиковый нож",
+        "Штуцерный адаптер с внутренней резьбой", "Штуцерный адаптер с внешней резьбой"])]
+    assert automatic_candidates(source, cards) == []
+    assert automatic_candidates("Нож черный", cards) == [cards[1]]
+    for query in (source, source.replace("Ёрж", "Ёрш")):
+        found = fallback.knowledge.analogs(query, cards, fallback.knowledge.version())
+        assert [c["id"] for c in found] == [3, 2]
+        assert all(c["requires_review"] for c in found)

@@ -444,6 +444,8 @@ def _process_route_body(data, profile, job_dir, rectify):
             if debug_perf is not None:
                 debug_perf.add_crop(field,(time.perf_counter()-_crop_t0)*1000,crop.shape)
             cell_requests.append(BatchCell(crop, idx, field, offset, source_bbox))
+            if field == 'name' and hasattr(profile.publish, 'name_crops'):
+                profile.publish.name_crops[idx] = crop
             if field in ('quantity','price','printed_total'):
                 crop_map[(idx,field)] = crop
     from .ocr.engine import _TEXT_LAST_ROW

@@ -453,20 +453,96 @@ def sort_candidate_ties(items, receipt_price):
     return ordered
 
 
+_WEAK_WORD = re.compile(
+    r'черн\w*|бел\w*|серый|серая|серое|красн\w*|синий|синяя|зелен\w*|желт\w*|'
+    r'папа|мама', re.I)
+
+
+def automatic_candidates(query, items):
+    """Keep loose colour-only matches in manual search, never in automatic picks."""
+    words = re.findall(r'[а-яa-z]{3,}', (query or '').lower().replace('ё','е'))
+    if any(_WEAK_WORD.fullmatch(w) for w in words):
+        strong = [w for w in words if not _WEAK_WORD.fullmatch(w) and w not in
+                  {'для','под','над','при','без','или','метр'}]
+        if strong:
+            items = [item for item in items if item.get('match_method') != 'default_fallback'
+                     or any(w in normalize_mapping_key(item.get('name') or '').replace('ё','е').split()
+                            for w in strong)]
+    if not items or not re.search(r'\b(?:кольцо|[её]р[жш])\b', query or '', re.I):
+        return items
+    from . import product_knowledge as knowledge
+    try:
+        snapshot = knowledge.version()
+        source = knowledge.source_card(query, snapshot) or {}
+        tid = source.get('search_profile', {}).get('type_id')
+        if not tid:
+            info = knowledge._describe(query, snapshot)
+            tid = info[0] if info else None
+    except (OSError, ValueError, KeyError):
+        return items
+    if tid == 'T0948' or (not tid and re.search(r'\b[её]р[жш]\b.*\b(?:папа|мама|муфта)\b', query, re.I)):
+        return [item for item in items if re.search(
+            r'\b(?:[её]р[жш]|штуцер)\b', item.get('name') or '', re.I)
+            and not re.search(r'щ[её]тк|чистк|туалет|унитаз|дымоход', item['name'], re.I)]
+    if tid != 'T1556':
+        return items
+    result = []
+    for item in items:
+        name = item.get('name') or ''
+        if not re.search(r'\bкольцо\b', name, re.I):
+            continue
+        if re.search(r'бетон|талреп|свп|карт?ридж|катридж|колодезн', name, re.I):
+            continue
+        if re.search(r'\b(?:ltm|лтм|фитинг\w*|сантех\w*|обжим\w*|резьб\w*|латун\w*)\b', name, re.I):
+            result.append(item)
+    return result
+
+
+def sufficient_stock(candidate, required_quantity):
+    """Compare actual quantities before any display rounding; unknown stock is unavailable."""
+    try:
+        required = Decimal(str(required_quantity).replace(',', '.'))
+        stock = Decimal(str(candidate.get('stock_quantity')).replace(',', '.'))
+        return required.is_finite() and required > 0 and stock.is_finite() and stock >= required
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+
+
 @lru_cache(maxsize=256)
-def _suggest(query, signature, invoice_signature, ai_signature, article=None, database_id=None, receipt_price=None):
-    matches = search_catalog(query, limit=max(1, len(catalog()["items"])+len(invoice_catalog())), include_invoices=True)["items"]
+def _suggest(query, signature, invoice_signature, ai_signature, article=None, database_id=None,
+             receipt_price=None, knowledge_version=None, *, required_quantity):
+    index = catalog()
+    def available(items):
+        return [item for item in items if sufficient_stock(catalog_item(item.get('id')) or {}, required_quantity)]
+
+    matches = available(search_catalog(query, limit=max(1, len(index["items"])+len(invoice_catalog())),
+                                       include_invoices=True)["items"])
     if not matches and article:
         from App.invoicing.ai_matching import proposals
-        matches=proposals(query,catalog(),article=article,limit=max(1,len(catalog()['items'])))['items']
-    matches = sort_candidate_ties(matches, receipt_price)
-    return matches[0] if matches else None
+        matches = available(proposals(query,index,article=article,limit=max(1,len(index['items'])))['items'])
+    matches = sort_candidate_ties(automatic_candidates(query, matches), receipt_price)
+    from .automatic_identity import compatible
+    from .attribute_rank import ranked
+    for candidate in ranked(query, matches):
+        if candidate.get('match_method') == 'catalog_identity':
+            return candidate
+        if knowledge_version and compatible(query, candidate['name'], knowledge_version):
+            return candidate
+        if not knowledge_version and normalize_mapping_key(query) == normalize_mapping_key(candidate['name']):
+            return candidate
+    return None
 
 
-def suggest_catalog(query, article=None, *, receipt_price=None):
+def suggest_catalog(query, article=None, *, receipt_price=None, required_quantity):
     from App.invoicing.learned_mapping import TRAINING_DIR
     from App.invoicing.ai_matching import signature as ai_signature
     signature = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size)
                       for path in sorted(TRAINING_DIR.glob("case_*/expected.json")))
-    product = _suggest(query, catalog()["signature"], signature, ai_signature(), article, _DATABASE.get(), receipt_price)
+    from .product_knowledge import version
+    try:
+        knowledge_version = version()
+    except OSError:
+        knowledge_version = None
+    product = _suggest(query, catalog()["signature"], signature, ai_signature(), article, _DATABASE.get(),
+                       receipt_price, knowledge_version, required_quantity=str(required_quantity))
     return dict(product) if product else None

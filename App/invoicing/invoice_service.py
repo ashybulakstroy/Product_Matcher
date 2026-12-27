@@ -20,7 +20,7 @@ from typing import Any
 from pydantic import BaseModel, Field, StrictBool, StrictStr, ValidationError, model_validator
 
 from App.invoicing import invoice_generation as generation
-from App.invoicing.catalog_1c import catalog, with_catalog_snapshot
+from App.invoicing.catalog_1c import catalog, sufficient_stock, with_catalog_snapshot
 from App.invoicing.receipt_adapter import snapshot_from_receipt, to_generation_source
 from App.invoicing.transform_candidates import proposals, resolve_source, search_sources
 
@@ -143,16 +143,6 @@ def _blocked_reasons(source: dict, generation_result: dict, document: dict,
     return list(dict.fromkeys(reasons))
 
 
-def sufficient_stock(candidate, required_quantity):
-    """Compare actual quantities before any display rounding; unknown stock is unavailable."""
-    try:
-        required = Decimal(str(required_quantity).replace(',', '.'))
-        stock = Decimal(str(candidate.get('stock_quantity')).replace(',', '.'))
-        return required.is_finite() and required > 0 and stock.is_finite() and stock >= required
-    except (InvalidOperation, ValueError, TypeError):
-        return False
-
-
 def _row_candidates(row: dict, *, allow_analog_fallback=True, database_id=None) -> dict[str, Any]:
     article = row.get("torgsoft_article")
     resolved = resolve_source(row, article)
@@ -172,8 +162,11 @@ def _row_candidates(row: dict, *, allow_analog_fallback=True, database_id=None) 
     from App.invoicing.catalog_1c import search_catalog
     existing = {item.get('id') or item.get('catalog_id') for item in result['items']}
     matches = search_catalog(row.get('name') or '', limit=max(10, len(catalog()['items'])))
-    from App.invoicing.catalog_1c import sort_candidate_ties
-    matches['items'] = sort_candidate_ties([item for item in matches['items'] if sufficient_stock(item, row.get('quantity'))], row.get('price'))[:10]
+    from App.invoicing.catalog_1c import sort_candidate_ties, automatic_candidates
+    matches['items'] = automatic_candidates(result['query'], matches['items'])
+    from .attribute_rank import ranked
+    available = [item for item in matches['items'] if sufficient_stock(item, row.get('quantity'))]
+    matches['items'] = ranked(result['query'], sort_candidate_ties(available, row.get('price')))[:10]
     if not matches['items'] and article:
         from App.invoicing.ai_matching import proposals as ai_proposals
         ai=ai_proposals(row.get('name') or '',catalog(),article=article,limit=10)
@@ -191,6 +184,7 @@ def _row_candidates(row: dict, *, allow_analog_fallback=True, database_id=None) 
         added = [dict(item, origin='analog_vote') for item in suggestions if item['id'] not in existing]
         if added:
             result['items'] = result['items'][:5] + added[:5] + result['items'][5:]
+    result['items'] = automatic_candidates(result['query'], result['items'])
     # Proposal/remembered contracts may omit stock metadata; use live identity only.
     from App.invoicing.catalog_1c import catalog_item
     for candidate in result['items'] + result['remembered']:
@@ -199,7 +193,13 @@ def _row_candidates(row: dict, *, allow_analog_fallback=True, database_id=None) 
             for field in ('uuid','stock_quantity','stock_amount','accounting_price','account_code','stock_as_of','snapshot_date','warehouse','warehouse_id','organization_id','database_id'):
                 candidate[field]=card.get(field)
     for key in ('items', 'remembered'):
-        result[key] = sort_candidate_ties([candidate for candidate in result[key] if sufficient_stock(candidate, row.get('quantity'))], row.get('price'))[:10]
+        available = [candidate for candidate in result[key] if sufficient_stock(candidate, row.get('quantity'))]
+        ordered = sort_candidate_ties(available, row.get('price'))
+        if key == 'items':
+            positions = [i for i, item in enumerate(ordered) if item.get('origin') == 'search']
+            for i, candidate in zip(positions, ranked(result['query'], [ordered[j] for j in positions])):
+                ordered[i] = candidate
+        result[key] = ordered[:10]
     if allow_analog_fallback and not result['items'] and not result['remembered']:
         from App.invoicing.name_fallback import suggestions
         candidates = suggestions(result['query'], catalog(),
@@ -410,6 +410,7 @@ def search_catalog_1c(query: str, limit: int = 20, *, database_id=None, required
         result['items'] = [item for item in result['items'] if sufficient_stock(item, required_quantity)][:limit]
     if not result['items'] and query:
         candidates = suggestions(query, catalog(), force=semantic or analog_only, analog_only=analog_only,
+                                 semantic_only=semantic and not analog_only,
                                  eligible=lambda c: required_quantity is None or sufficient_stock(c, required_quantity))
         result['items'] = (candidates if analog_only or (candidates and candidates[0].get('match_method') in ('functional_analog','category_analog'))
                            else candidates[:limit])

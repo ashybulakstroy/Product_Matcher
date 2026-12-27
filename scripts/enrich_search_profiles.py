@@ -94,6 +94,12 @@ def enrich(data, types):
             s["needs_type_review"] = True
         s["comparison_fields"] = sorted(set(s.get("attributes", {})) | set(s.get("description_attributes", {})))
     data["document_matching"]["type_purposes"] = purposes
+    # Keep drilling tools linked in the shared type index even for queries
+    # without a unique Torgsoft card. Do not include the separate chisel group.
+    drilling = sorted(by_family["Сверление отверстий"])
+    groups = data["document_matching"]["related_groups"]
+    if len(drilling) > 1 and not any(set(drilling) <= set(group) for group in groups):
+        groups.append(drilling)
 
 FITTINGS = {
     "T1045": ("Отрезок трубы с резьбой на одном конце.", "наружная"),

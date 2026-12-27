@@ -256,7 +256,7 @@ def _semantic(query, cards):
     return results
 
 
-def suggestions(query, index, *, force=False, eligible=None, analog_only=False):
+def suggestions(query, index, *, force=False, eligible=None, analog_only=False, semantic_only=False):
     if not query or index.get("stock_source") == "json_error":
         return []
     if not force and os.getenv("INVOICE_NAME_FALLBACK", "1").lower() in {"0", "false", "off"}:
@@ -269,7 +269,7 @@ def suggestions(query, index, *, force=False, eligible=None, analog_only=False):
     try:
         cards = index["items"]
         exact = [] if analog_only else [c for c in _semantic(query, cards) if not eligible or eligible(c)]
-        if exact or os.getenv("INVOICE_FUNCTIONAL_ANALOGS", "1").lower() in {"0", "false", "off"}:
+        if exact or semantic_only or os.getenv("INVOICE_FUNCTIONAL_ANALOGS", "1").lower() in {"0", "false", "off"}:
             return exact
         snapshot = knowledge.version()
         ranked = [c for c in knowledge.analogs(query, cards, snapshot) if not eligible or eligible(c)]

@@ -171,10 +171,12 @@ function renderRow(item,index){
           stock_quantity:entry.stock_quantity,accounting_price:entry.accounting_price,catalog_id:entry.id,score:entry.score}));
         if(semantic){
           const error=data.errors?.[0];
-          const count=draw(fresh,true);
+          // Older servers can include automatic fallback results in semantic mode.
+          const count=draw(analogs?fresh:fresh.filter(o=>!['functional_analog','category_analog'].includes(o.match_method)),true);
           choiceHint.textContent=mode+' · «'+query+'» · '+(count
             ? 'Найдено вариантов: '+count+'. Проверьте характеристики.'
-            : error||'Нет вариантов с достаточным остатком. Требуется: '+qty(item.source_quantity));
+            : error||(analogs?'Нет аналогов с достаточным остатком. Требуется: '+qty(item.source_quantity)
+              :'Совпадений с достаточным остатком нет. Нажмите «Аналоги» для расширенного поиска.'));
           if(details.open&&document.activeElement=== (analogs?analogButton:semanticButton)){
             (list.firstElementChild||choiceHint).scrollIntoView({block:'nearest',behavior:'instant'});
           }
@@ -189,6 +191,9 @@ function renderRow(item,index){
   search.addEventListener('input',()=>runSearch());
   semanticButton.addEventListener('click',()=>runSearch(true));
   analogButton.addEventListener('click',()=>runSearch(true,true));
+  if(item.match_status==='suggested'&&!INV.picks.has(rowKey)&&item.suggestion_differences?.length){
+    body.append(node('small','inv-choice-hint',item.suggestion_differences.join(' · ')));
+  }
   body.append(search);
   // OCR_ANALOG_BRIDGE_V1: suggestions stay local until explicit save.
   if(!INV.analogs.has(rowKey))INV.analogs.set(rowKey,{busy:false,options:null,message:''});
@@ -347,7 +352,7 @@ function optionButton(option,item){
   }
   button.append(node('span','inv-option-name',option.name||'—'),
                 node('span','inv-option-meta',[
-                  option.origin==='name_fallback'?'По смыслу · '+(option.reasons||[]).join(', '):
+                  option.origin==='name_fallback'?(['functional_analog','category_analog'].includes(option.match_method)?'Аналоги':'По смыслу')+' · '+(option.reasons||[]).join(', '):
                   option.origin==='analog_vote'?`Голосование: ${option.votes??0} голосов, ${option.vote_pct??0}% · ${(option.voters||[]).join(', ')}`:option.origin==='ai_matching'?'ИИ-сопоставление':option.origin==='proposal'?'в предложениях':option.origin==='remembered'?'подтверждено ранее':'справочник',
                   option.code?'код '+option.code:null,
                   option.unit?option.unit:null,

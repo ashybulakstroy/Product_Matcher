@@ -311,7 +311,9 @@ def build_generation(receipt, selections=None, suggest=False, database_id=None, 
         row.update(row_id=row_id, source_index=index, source_name=source_name,
                    source_quantity=str(source["quantity"]), source_price=str(source["price"]), source_amount=str(net[index]))
         if suggest and not row["name"] and not selection:
-            product = suggest_catalog(source_name, source.get('article'), receipt_price=str(source.get('price') or ''))
+            product = suggest_catalog(source_name, source.get('article'),
+                                      receipt_price=str(source.get('price') or ''),
+                                      required_quantity=source.get('quantity'))
             if product:
                 service = product.get("service", product["unit"].rstrip(".") == "усл")
                 quantity = Decimal(1) if service else Decimal(row["quantity"])
@@ -320,6 +322,9 @@ def build_generation(receipt, selections=None, suggest=False, database_id=None, 
                            suggestion_score=product["score"], quantity=str(quantity),
                            price=str((amount / quantity).quantize(UNIT_PRICE_STEP, rounding=ROUND_HALF_UP)) if quantity else "0")
                 row['suggestion_method']=product.get('match_method')
+                from .attribute_rank import adjustment
+                row['suggestion_differences'] = [reason for reason in adjustment(source_name, product['name'])[1]
+                                                 if '→' in reason]
                 if product.get('match_method')=='ai_matching':
                     row.update({key:product[key] for key in ('ai_source_name','ai_source_article','ai_status','ai_risks','ai_basis','ai_file') if key in product})
                 warnings.append(f"Подтвердите предложенную номенклатуру 1С: {source_name}")

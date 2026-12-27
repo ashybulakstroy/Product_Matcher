@@ -118,6 +118,7 @@ class ReceiptPipeline:
             def capture_grid(*source):
                 job.table_source = source
             progress.capture_grid = capture_grid
+            progress.name_crops = {}
             receipt = self.cache.run(recognize, (job.directory/'upload.bin').read_bytes(),
                                      progress, job.id, fresh=getattr(job, 'fresh', False))
             job.check_cancelled()
@@ -158,6 +159,17 @@ class ReceiptPipeline:
             job.phase('matching',80,'Сопоставление со справочником')
             self.ensure_catalog()
             t=perf_counter()
+            from .ocr.catalog_retry import retry_name
+            rectified = None
+            def name_crop(row):
+                nonlocal rectified
+                image = progress.name_crops.get(row['row_id'])
+                if image is not None:
+                    return image
+                if rectified is None:
+                    rectified = cv2.imread(str(job.directory/'rectified.png'))
+                x,y,u,v = row['cells']['name']['bbox']
+                return rectified[y:v,x:u] if rectified is not None else None
             for r in rows:
                 job.check_cancelled()
                 for key in ('matching_applied','catalog_key','article','name_origin','name','name_confirmed','match_review_reason','needs_name_review'):
@@ -165,6 +177,8 @@ class ReceiptPipeline:
                 cell=r['cells']['name']
                 match=self.matcher.match(cell['text']) if r['kind']=='product' else dict(
                     status='excluded_'+r['kind'],best=None,top_matches=[])
+                if r['kind']=='product' and not r.get('name_confirmed') and not receipt.get('cache',{}).get('manual'):
+                    match=retry_name(cell,match,self.matcher,PASS_SIMILARITY,lambda: name_crop(r))
                 best=match['best'] or {}
                 r.update(match=match,similarity=best.get('score'),stage='matched',
                          ocr_name_confidence_pct=round((cell.get('confidence') or 0)*100,2),
