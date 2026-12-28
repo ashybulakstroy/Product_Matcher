@@ -79,7 +79,7 @@ function selectionPayload(){
   for(const [rowId,pick] of INV.picks)selections[String(rowId)]={
     name:pick.name,unit:pick.unit,quantity:pick.quantity,service:!!pick.service,
     catalog_id:pick.catalog_id||null,code:pick.code||null};
-  return {selections};
+  return {selections,split_empty:$('invoice-split').checked};
 }
 
 function pickLabel(row){
@@ -111,7 +111,8 @@ function renderRow(item,index){
   left.append(number,name,amount);
   const chosen=node('div','inv-row-chosen');
   const known=pickLabel(item);
-  if(known)chosen.append(known);
+  if(item.parts)chosen.append(badge('Дробление · '+item.parts.length+' поз. 1С',''));
+  else if(known)chosen.append(known);
   else chosen.append(badge('Товар 1С не определён','missing'));
   head.append(left,chosen);
 
@@ -191,6 +192,11 @@ function renderRow(item,index){
   search.addEventListener('input',()=>runSearch());
   semanticButton.addEventListener('click',()=>runSearch(true));
   analogButton.addEventListener('click',()=>runSearch(true,true));
+  if(item.documentary_analog&&!INV.picks.has(rowKey)){
+    const note=node('small','inv-choice-hint','Документальный аналог · проверьте соответствие');
+    note.title=(item.suggestion_reasons||[]).join(' · ');
+    body.append(note);
+  }
   if(item.match_status==='suggested'&&!INV.picks.has(rowKey)&&item.suggestion_differences?.length){
     body.append(node('small','inv-choice-hint',item.suggestion_differences.join(' · ')));
   }
@@ -296,6 +302,13 @@ function renderRow(item,index){
     if(details.open)INV.openRows.add(rowKey);else INV.openRows.delete(rowKey);
   });
   li.append(details);
+  if(item.parts){
+    const list=node('div','inv-split-list');
+    for(const part of item.parts)list.append(node('div','',part.name+' · '+Number(part.quantity).toLocaleString('ru-RU')+' '+part.unit+' · '+money(part.amount)));
+    li.append(list);
+  }else if(INV.model.generation.split_notes?.[rowKey]){
+    li.append(node('div','inv-split-list','Дробление невозможно. '+INV.model.generation.split_notes[rowKey]));
+  }
   return li;
 }
 
@@ -441,7 +454,25 @@ function render(){
   if(!model)return;
   const rows=$('invoice-rows');
   rows.replaceChildren();
-  model.generation.items.forEach((item,index)=>rows.append(renderRow(item,index)));
+  const grouped=new Map();
+  let splitCount=0;
+  for(const item of model.generation.items){
+    if(item.split_parent==null){grouped.set(item.row_id,item);continue;}
+    const key=item.split_parent;
+    if(!grouped.has(key)){
+      grouped.set(key,{row_id:key,source_name:item.source_name,source_price:item.source_price,
+        source_quantity:0,parts:[],match_status:'split'});
+      splitCount++;
+    }
+    const group=grouped.get(key);
+    group.parts.push(item);
+    group.source_quantity+=Number(item.source_quantity);
+  }
+  Array.from(grouped.values()).forEach((item,index)=>rows.append(renderRow(item,index)));
+  if(!INV.busy)$('invoice-split').checked=!!model.split_empty;
+  $('invoice-split-info').textContent=model.split_empty
+    ? 'Разделено строк: '+splitCount+' · Позиций в счёте: '+model.generation.items.length
+    : 'Только при достаточном общем остатке в одной единице измерения';
   renderDocument(model);
   renderBlockers(model);
   renderPdf(model);
@@ -505,6 +536,7 @@ async function confirmFor1C(){
 }
 
 function refresh(){
+  $('invoice-split').disabled=INV.busy||!INV.model;
   $('invoice-save').disabled=INV.busy;$('invoice-preview').disabled=INV.busy;
   $('invoice-train').disabled=INV.busy||INV.dirty||!INV.model?.ready;
   refreshTaskConfirm();
@@ -557,7 +589,7 @@ async function refreshModel(){
   }
 }
 
-async function loadPrintPreview(payload,revision=INV.revision){
+async function loadPrintPreview(payload,revision=INV.revision,focus=true){
   preparation('Ожидайте, идёт подготовка: создаём печатную форму PDF итогового документа…');
   const jobId=INV.jobId;
   const response=await fetch(`/api/jobs/${jobId}/invoice/preview-pdf`,{
@@ -565,29 +597,33 @@ async function loadPrintPreview(payload,revision=INV.revision){
   if(!response.ok)throw Error('Не удалось построить печатную форму PDF');
   const blob=await response.blob();
   if(jobId!==INV.jobId||revision!==INV.revision)return;
-  showPrintPreview(blob);
+  showPrintPreview(blob,focus);
 }
 
-function showPrintPreview(blob){
+function showPrintPreview(blob,focus=true){
   clearPdf();INV.pdfUrl=URL.createObjectURL(blob);
   const frame=$('invoice-print-preview');
   frame.src=INV.pdfUrl;
   frame.hidden=false;
   frame.setAttribute('tabindex','0');
+  if(!focus)return;
   frame.scrollIntoView({block:'start',behavior:'instant'});
   frame.focus({preventScroll:true});
 }
 
-async function send(action,{auto=false,closeRow=null}={}){
+async function send(action,{auto=false,closeRow=null,toggle=false}={}){
   if(INV.busy)return;
   if(auto){$('invoice-autosave-status').textContent='Сохраняем выбор…';$('invoice-save').hidden=true;}
   const payload=selectionPayload();
+  if(toggle&&!INV.dirty)payload.selections=INV.model.selections;
+  const revision=INV.revision;
   if(action==='train')payload.confirm=true;
   INV.busy=true;refresh();
   try{
     const response=await fetch(`/api/jobs/${INV.jobId}/invoice/${action}`,{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const model=await response.json();
+    if(revision!==INV.revision)return;
     if(!response.ok)throw Error(model.error||'Сервер не принял выбор');
     if(action==='train'){
       toast(`Обучение сохранено: ${model.training.remembered} связей`);
@@ -597,12 +633,12 @@ async function send(action,{auto=false,closeRow=null}={}){
     INV.model=model;
     INV.dirty=false;clearPdf();
     if(action==='selections')pickFromRows(model);
-    if(!auto){await loadPrintPreview(payload);preparation('Подготовка завершена. PDF готов к просмотру.',false);}
+    if(!auto||model.split_empty){await loadPrintPreview(payload,revision,!toggle&&!auto);preparation('Подготовка завершена. PDF готов к просмотру.',false);}
     if(TASK)await TASK.refresh();
     if(action==='selections'&&closeRow!==null)INV.openRows.delete(String(closeRow));
     refresh();
     if(action==='selections'){$('invoice-autosave-status').textContent='✓ Выбор сохранён для этой квитанции';$('invoice-save').hidden=true;}
-    if(!auto)toast(action==='selections'?'Выбор сохранён для этой квитанции. Связи для будущих документов не изменены.':'Предпросмотр построен (изменения не сохранены)');
+    if(!auto&&!toggle)toast(action==='selections'?'Выбор сохранён для этой квитанции. Связи для будущих документов не изменены.':'Предпросмотр построен (изменения не сохранены)');
     return true;
   }catch(error){
     if(action==='selections'){
@@ -639,6 +675,7 @@ function sync(){
 }
 
 function start(){
+  $('invoice-split').addEventListener('change',()=>send('selections',{toggle:true}));
   $('invoice-edit-products').addEventListener('click',()=>{
     const block=$('invoice-rows-block');
     if(block&&!block.open)block.open=true;

@@ -73,7 +73,7 @@ def state_path(job: Any) -> Path:
     return Path(job.directory) / STATE_FILE
 
 
-def load_selections(job: Any) -> dict[str, dict]:
+def load_invoice_state(job: Any) -> dict:
     path = state_path(job)
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
@@ -83,14 +83,18 @@ def load_selections(job: Any) -> dict[str, dict]:
         return {}
     if state.get("receipt_fingerprint") != snapshot_from_receipt(job.result).fingerprint:
         return {}
-    selections = state.get("selections")
+    return state
+
+
+def load_selections(job: Any) -> dict[str, dict]:
+    selections = load_invoice_state(job).get("selections")
     if not isinstance(selections, dict):
         return {}
     return {key: dict(value) for key, value in selections.items()
             if isinstance(value, dict)}
 
 
-def save_selections(job: Any, selections: dict[str, dict]) -> dict[str, dict]:
+def save_selections(job: Any, selections: dict[str, dict], *, split_empty=False) -> dict[str, dict]:
     """Atomic, lock-guarded persistence of explicitly confirmed links."""
     validated = SelectionPayload(selections=selections)
     clean = {row_id: entry.model_dump() for row_id, entry in validated.selections.items()}
@@ -98,7 +102,7 @@ def save_selections(job: Any, selections: dict[str, dict]) -> dict[str, dict]:
         state = {"schema_version": STATE_SCHEMA,
                  "saved_at": datetime.now(timezone.utc).isoformat(),
                  "receipt_fingerprint": snapshot_from_receipt(job.result).fingerprint,
-                 "selections": clean}
+                 "selections": clean, "split_empty": split_empty}
         path = state_path(job)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
@@ -276,7 +280,7 @@ def exchange_reasons(model: dict) -> list[str]:
 
 @with_catalog_snapshot
 def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
-                  suggest: bool = True, database_id: str | None = None) -> dict:
+                  suggest: bool = True, database_id: str | None = None, split_empty=False) -> dict:
     """Full model for GET/preview: generation, document, candidates, readiness."""
     snapshot = snapshot_from_receipt(receipt)
     source = to_generation_source(snapshot)
@@ -301,6 +305,9 @@ def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
                                                     suggest=suggest, database_id=database_id, vat_in_line_amounts=vat_text is not None,
                                                     preserve_receipt_quantities=True)
     amount_problems = _exact_amounts(source, generation_result)
+    if split_empty and suggest:
+        from .invoice_split import split_empty as distribute
+        distribute(generation_result, catalog(), clean, source["items"])
     rounding_notes=[]
     if vat_text is not None:
         generation_result['price_decimal_places']=2
@@ -325,6 +332,23 @@ def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
     for item in generation_result['items']:
         card = catalog_item(item.get('catalog_id')) if item.get('catalog_id') else None
         item['accounting_price'] = _plain(card.get('accounting_price')) if card else None
+        if "split_parent" in item:
+            continue
+        if (item.get('match_status') == 'suggested' and card
+                and sufficient_stock(card, item.get('source_quantity'))):
+            # A better dimensional match may come from outside the text search's top ten.
+            options = candidates[str(item['row_id'])]['items']
+            selected = next((o for o in options if (o.get('catalog_id') or o.get('id')) == card['id']), None)
+            if selected is not None:
+                options.remove(selected)
+            else:
+                selected = dict(card, origin='current', match_method=item.get('suggestion_method'),
+                                score=item.get('suggestion_score'))
+            if item.get('documentary_analog'):
+                selected = dict(selected, origin='name_fallback', requires_review=True,
+                                match_method=item['suggestion_method'], score=item['suggestion_score'],
+                                reasons=item['suggestion_reasons'])
+            options.insert(0, selected)
     blocked = _blocked_reasons(source, generation_result, document, amount_problems)
     revision = _revision(document)
     stored = {}
@@ -338,6 +362,7 @@ def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
         "finalized": bool(source.get("finalized")),
         "validation_status": source.get("validation_status"),
         "generation": generation_result,
+        "split_empty": split_empty,
         "document": document,
         "candidates": _plain(candidates),
         "search_errors": catalog()["errors"],

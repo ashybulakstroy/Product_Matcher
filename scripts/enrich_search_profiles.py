@@ -156,6 +156,8 @@ def main():
                 search["material_hint"] = "чугун"
         card["search_profile"] = {k:v for k,v in search.items() if v}
     enrich(data, types)
+    from scripts.enrich_reviewed_families import enrich as enrich_reviewed
+    enrich_reviewed(data)
     output = knowledge.FILE
     tmp = output.with_suffix(".json.new")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

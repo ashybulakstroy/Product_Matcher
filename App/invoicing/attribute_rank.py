@@ -23,7 +23,17 @@ def features(name):
                 break
 
     pair = re.search(r'(?<![\d.])(' + NUM + r')\s*[×хx*]\s*(' + NUM + r')(?![\d.])', t)
-    if 'кабель' in t or 'провод ' in t:
+    if re.search(r'\b(?:болгарка|ушм|углошлифовальная машина|угловая шлиф(?:машина|овальная машина))\b', t):
+        number('диаметр диска, мм', r'ø\s*(\d{2,3})\b')
+        if 'диаметр диска, мм' not in result:
+            number('диаметр диска, мм', r'(?<![\d.])(\d{2,3})\s*мм\b')
+    elif re.search(r'\bбита\b', t):
+        number('головка, мм', r'\b[нh](\d{1,2})\b')
+        if 'головка, мм' not in result:
+            number('головка, мм', r'\b(\d{1,2})-ка\b')
+    elif re.search(r'\bотвод\b', t):
+        number('диаметр, мм', r'(?:ø\s*|\bсерый\s+)(\d{2,3})\b')
+    elif 'кабель' in t or 'провод ' in t:
         variant('марка кабеля', {s:r'\b'+s+r'\b' for s in ('ввг','кг','кгтп','пвс','шввп','сип')})
         if pair:
             result['жилы'], result['сечение'] = map(float, pair.groups())
@@ -92,6 +102,47 @@ def adjustment(source, target):
             else:
                 reasons.append(f'{key} {a} → {b}')
     return points/max(1, len(left))**.5, reasons
+
+
+def dimensional_distance(source, target):
+    """Compare only like dimensions within a specific product family."""
+    s, t = source.casefold(), target.casefold()
+    if all('сверло' in text and 'по металлу' in text for text in (s,t)):
+        diameter = re.search(r'по металлу\s+(?:кобальтовое\s+)?ø?\s*(\d+(?:[.,]\d+)?)\s*(?:мм|\(шт)', s)
+        size = re.search(r'(?<![\d.])(\d+(?:[.,]\d+)?)\s*[хx×*]\s*\d+\.?\d*\s*мм', t)
+        if diameter and size:
+            return abs(float(diameter[1].replace(',', '.')) - float(size[1].replace(',', '.')))
+    if re.search(r'\bшуруп\b.*(?:метал\s*/\s*метал|пресс?\s*шайба)', s):
+        length = re.search(r'\b(\d{2,3})\b', s)
+        match = re.search(r'\bшуруп\b.*?\b[мm]\d+\s*[хx*]\s*(\d+)\b', t)
+        if length and match:
+            return abs(int(length[1]) - int(match[1]))
+    if 'отрезной' in s and 'диск' in s and 'по металлу' in s:
+        if not all(w in t for w in ('отрезной', 'диск', 'по металлу')):
+            return None
+        key = 'первый размер'
+    elif re.search(r'\bбита\b', s) and re.search(r'\bбита\b', t):
+        key = 'головка, мм'
+    elif re.search(r'\bотвод\b', s) and re.search(r'\bотвод\b', t):
+        if re.search(r'\bкан(?:\.|ализац)', t) and not re.search(r'\bкан(?:\.|ализац)', s):
+            return None
+        key = 'диаметр, мм'
+    else:
+        return None
+    a, b = features(source).get(key), features(target).get(key)
+    if a and b:
+        return abs(a-b)
+
+
+def size_priority(source, target):
+    """Prefer a known tool length or cutting diameter within the same use."""
+    if not re.search(r'\b(?:плоскогубцы|пассатижи|диск\s+отрезной|отрезной\s+диск)\b', source, re.I):
+        return 0
+    size = features(source).get('первый размер')
+    if not size or features(target).get('первый размер') != size:
+        return 0
+    use = re.search(r'\bпо\s+([а-яё]+)', source.casefold())
+    return int(not use or use[0] in target.casefold())
 
 
 def ranked(query, items):

@@ -133,3 +133,26 @@ def test_hose_fitting_not_selected_by_color():
         found = fallback.knowledge.analogs(query, cards, fallback.knowledge.version())
         assert [c["id"] for c in found] == [3, 2]
         assert all(c["requires_review"] for c in found)
+
+
+@pytest.mark.skipif(not fallback.knowledge.FILE.exists(), reason="Requires local product catalog")
+@pytest.mark.parametrize("query,target,reason,limit", [
+    ("Байкал. БК2001 миксер 900 Вт 0-900мин с регулятором скорости",
+     "Миксер ЭКСПЕРТ 52160 SDS оцинкованный, хвостовик SDS+, диаметр 100мм",
+     "Насадка", 15),
+    ("Костюм Зимн.Люксор Хаки р 48-50", "Костюм летний Vulcan к/пк р. 48-50/3",
+     "Зимний → летний", 43),
+])
+def test_weak_documentary_analog(query, target, reason, limit):
+    k = fallback.knowledge
+    result, = k.analogs(query, [dict(name=target)], k.version())
+    assert result["requires_review"] and result["score"] <= limit
+    assert reason in " ".join(result["reasons"])
+
+
+@pytest.mark.skipif(not fallback.knowledge.FILE.exists(), reason="Requires local product catalog")
+def test_measuring_square_before_tape():
+    k = fallback.knowledge
+    cards = [dict(name="Рулетка 5м"), dict(name="Угольник алюминиевый литой 300 мм Вихрь, шт")]
+    found = k.analogs("Линейка треугольник большой", cards, k.version())
+    assert [item["name"] for item in found] == [cards[1]["name"], cards[0]["name"]]

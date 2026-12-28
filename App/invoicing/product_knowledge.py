@@ -107,8 +107,93 @@ def _profile(name, snapshot):
     return tid, label, attributes
 
 
+@lru_cache(maxsize=2)
+def _reviewed_rules(snapshot):
+    rules = load(snapshot).get("document_matching", {}).get("reviewed_families", ())
+    return [(re.compile(r["source"]), r) for r in rules]
+
+
+@lru_cache(maxsize=16384)
+def reviewed_family(name, snapshot):
+    text = name.casefold().replace("ё", "е").strip()
+    for pattern, rule in _reviewed_rules(snapshot):
+        if pattern.search(text):
+            return rule
+
+
+def _family_attributes(text):
+    text = text.casefold().replace("ё", "е").replace(",", ".")
+    fields = {}
+    for key, pattern in (
+        ("серия", r"\bскм[- ]?\d+\b"),
+        ("фасовка", r"(\d+)\s*шт\b"),
+        ("масса", r"(\d+(?:\.\d+)?)\s*кг\b"),
+        ("объём", r"(\d+)\s*(?:мл|ml|mn)\b"),
+        ("мощность", r"(\d+)\s*(?:вт|w)\b"),
+        ("диаметр", r"(?:ø\s*|\b0)(\d{2,3})\b|(?<![\d.])(\d{2,3})\s*мм\b"),
+        ("квадрат", r"\b[13]/[248]\b"),
+        ("цвет", r"\b(?:черн|бел|сер|зелен|красн|желт|син)"),
+        ("марка", r"\b(?:расцвет|оптима|ресанта|tytan|идеал|crown|geviss)\b"),
+    ):
+        match = re.search(pattern, text)
+        if match:
+            fields[key] = next((g for g in match.groups() if g), match[0])
+    return fields
+
+
+def family_options(name, cards, snapshot):
+    """Prefer detailed family matches, retaining broad alternatives for review."""
+    from rapidfuzz import fuzz
+    rule = reviewed_family(name, snapshot)
+    if not rule or not rule["target"]:
+        return []
+    pattern = re.compile(rule["target"])
+    left = _family_attributes(name)
+    options = []
+    for card in cards:
+        target = card["name"].casefold().replace("ё", "е")
+        if card.get("service") or not pattern.search(target):
+            continue
+        right = _family_attributes(target)
+        shared = left.keys() & right.keys()
+        reasons = [rule["definition"]]
+        score = 40 + .3 * fuzz.token_set_ratio(name.casefold(), target)
+        for field in sorted(shared):
+            if left[field] == right[field]:
+                score += 9
+                reasons.append(f"{field} совпадает ({left[field]})")
+            else:
+                if field in {"диаметр", "мощность", "масса", "объём"}:
+                    a, b = sorted((float(left[field]), float(right[field])))
+                    score -= 20 * (1 - a / max(1, b))
+                else:
+                    score -= 6
+                reasons.append(f"{field} {left[field]} → {right[field]}")
+        if rule["type_id"] == "T0613" and "конвектор" in target:
+            score -= 14
+            reasons.append("Масляный радиатор → конвектор")
+        if rule["type_id"] == "T1066" and "трек" not in target:
+            score -= 14
+            reasons.append("Трековое крепление не подтверждено")
+        if rule["type_id"] == "T0828" and "промышлен" in name.casefold() and "промышлен" not in target:
+            reasons.append("Промышленное исполнение не подтверждено")
+        if rule["type_id"] == "T0027" and "ванн" in target:
+            reasons.append("Душевой поддон → ванна")
+        if rule["type_id"] == "T0055" and "сварной" in name.casefold() and "сварной" not in target:
+            reasons.append("Сварное соединение не подтверждено")
+        options.append(dict(card, score=round(max(1, min(99, score)), 2),
+                            origin="name_fallback", match_method="functional_analog",
+                            requires_review=True, reasons=reasons))
+    return sorted(options, key=lambda item: -item["score"])
+
+
+
 def _describe(name, snapshot):
+    name = re.sub(r'\bугловая\s+шлифмашина\b', 'угловая шлифовальная машина', name, flags=re.I)
     info = _profile(name, snapshot)
+    rule = reviewed_family(name, snapshot)
+    if rule:
+        return (rule["type_id"], rule["label"], info[2] if info else {}) if rule["target"] else None
     if not info:
         return None
     tid, label, fields = info
@@ -273,12 +358,19 @@ def _hose_analogs(name, cards):
 
 
 def analogs(query, cards, snapshot):
-    from .attribute_rank import adjustment
+    from .attribute_rank import adjustment, size_priority
     from .name_fallback import profile
     source = source_card(query, snapshot)
     name = source['GoodName'] if source else query
     search = (source or {}).get('search_profile', {})
     info = _describe(name, snapshot)
+    text = name.casefold().replace('ё', 'е')
+    # These relations are for operator review only, never for product identity.
+    drain = bool(re.search(r'\bслив\s+раздвижн\w*\s+для\s+унитаза\b', text))
+    if drain and not info:
+        info = ('', 'Раздвижной слив для унитаза', {})
+    if not info and re.match(r'^\s*костюм\s+зимн', text):
+        info = ('T0254', 'Костюм рабочий', {})
     if not info and re.search(r'\b[её]рш\b.*\b(?:мама|папа|муфта)\b', name, re.I):
         info = _describe(re.sub(r'\b[её]рш\b', 'Ёрж', name, flags=re.I), snapshot)
     if not info and search.get('type_id') and search.get('type'):
@@ -314,10 +406,18 @@ def analogs(query, cards, snapshot):
             related.update(key for key,value in purposes.items() if value == broad)
     for other, entries in groups.items():
         evidence = ''
+        if drain and other != 'T0027':
+            continue
         target_path = paths.get(other)
         same_branch = bool(path and target_path and path[:2] == target_path[:2])
         same_leaf = same_branch and path == target_path
-        if other == tid:
+        if drain:
+            proximity = .32
+            evidence = 'Сливная арматура, другое назначение'
+        elif tid == 'T0258' and 'треугольник' in text and other in {'T0656', 'T0657', 'T1128'}:
+            proximity = .72
+            evidence = 'Разметка и измерение углов'
+        elif other == tid:
             proximity = 1.
         elif {other, tid} == {'T0109','T0274'}:
             proximity = .5
@@ -340,6 +440,7 @@ def analogs(query, cards, snapshot):
             continue
         for pos, target_label, target in entries:
             candidate = cards[pos]['name']
+            target_text = candidate.casefold().replace('ё', 'е')
             target_words = _words(candidate)
             name_score = len(words & target_words)/max(1,len(words))
             if other == tid and any(a and a <= target_words for a in aliases):
@@ -375,6 +476,21 @@ def analogs(query, cards, snapshot):
                 change = delta * (100-score)/100 if delta > 0 else delta
                 score = round(max(0, min(100, score + change)), 2)
                 differences.extend(details)
+                if size_priority(name, candidate):
+                    score = round(score + (100 - score) * .5, 2)
+            if drain and 'гофр' in target_text:
+                score += 6
+                differences.append('Гофрированный слив')
+            if tid == 'T0145' and 'мощность, Вт' in fields and re.search(r'\bsds\b|хвостовик', target_text):
+                score = min(score, 15)
+                differences.insert(0, 'Насадка для смешивания вместо электроинструмента')
+            if tid == 'T0254' and 'зимн' in text and 'летн' in target_text:
+                score = min(score, 35)
+                differences.insert(0, 'Зимний → летний')
+                sizes = re.findall(r'\b\d{2}\s*[-–]\s*\d{2}\b', text)
+                if sizes and sizes[0] in target_text:
+                    score += 8
+                    differences.append('Размер совпадает')
             reasons = [f'Аналог по документам · сходство {score:g} из 100',target_label]
             if evidence:
                 reasons.append(evidence)

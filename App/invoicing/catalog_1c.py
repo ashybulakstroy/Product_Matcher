@@ -512,6 +512,9 @@ def sufficient_stock(candidate, required_quantity):
 def _suggest(query, signature, invoice_signature, ai_signature, article=None, database_id=None,
              receipt_price=None, knowledge_version=None, *, required_quantity):
     index = catalog()
+    from .product_terms import lookup_name, context_pattern
+    query = lookup_name(query)
+    pattern = context_pattern(query)
     def available(items):
         return [item for item in items if sufficient_stock(catalog_item(item.get('id')) or {}, required_quantity)]
 
@@ -522,11 +525,45 @@ def _suggest(query, signature, invoice_signature, ai_signature, article=None, da
         matches = available(proposals(query,index,article=article,limit=max(1,len(index['items'])))['items'])
     matches = sort_candidate_ties(automatic_candidates(query, matches), receipt_price)
     from .automatic_identity import compatible
-    from .attribute_rank import ranked
+    from .name_fallback import analogs_enabled
+    from .attribute_rank import ranked, size_priority, dimensional_distance
+    preferred = []
+    if knowledge_version and analogs_enabled() and index.get('stock_source') == 'json':
+        from .product_knowledge import family_options
+        preferred = available(family_options(query, index['items'], knowledge_version))
     for candidate in ranked(query, matches):
         if candidate.get('match_method') == 'catalog_identity':
             return candidate
+        if pattern and not pattern.search(candidate['name']) and normalize_mapping_key(query) != normalize_mapping_key(candidate['name']):
+            continue
         if knowledge_version and compatible(query, candidate['name'], knowledge_version):
+            if preferred and normalize_mapping_key(query) != normalize_mapping_key(candidate['name']):
+                if preferred[0]['id'] != candidate.get('id'):
+                    return preferred[0]
+            if analogs_enabled() and size_priority(query, query) and not size_priority(query, candidate['name']):
+                from .product_knowledge import analogs, _describe
+                source_type = _describe(query, knowledge_version)
+                if source_type:
+                    for alternative in analogs(query, index['items'], knowledge_version):
+                        if (alternative.get('semantic_type_id') == source_type[0]
+                                and size_priority(query, alternative['name'])
+                                and sufficient_stock(alternative, required_quantity)
+                                and compatible(query, alternative['name'], knowledge_version)):
+                            return alternative
+            if analogs_enabled() and re.search(r'\b(?:шуруп|бита|отвод|диск|сверло)\b', query, re.I):
+                best = dimensional_distance(query, candidate['name'])
+                for card in index['items']:
+                    if best == 0:
+                        break
+                    distance = dimensional_distance(query, card['name'])
+                    if distance is None or (best is not None and distance >= best):
+                        continue
+                    if (not card.get('service') and sufficient_stock(card, required_quantity)
+                            and compatible(query, card['name'], knowledge_version)):
+                        best = distance
+                        candidate = dict(card, match_method='functional_analog', requires_review=True,
+                                         score=round(fuzz.WRatio(query.casefold(), card['name'].casefold()), 1),
+                                         reasons=['Ближайший размер среди доступных позиций'])
             return candidate
         if not knowledge_version and normalize_mapping_key(query) == normalize_mapping_key(candidate['name']):
             return candidate

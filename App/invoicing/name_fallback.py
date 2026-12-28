@@ -256,11 +256,20 @@ def _semantic(query, cards):
     return results
 
 
+def analogs_enabled():
+    return os.getenv("INVOICE_FUNCTIONAL_ANALOGS", "1").lower() not in {"0", "false", "off"}
+
+
 def suggestions(query, index, *, force=False, eligible=None, analog_only=False, semantic_only=False):
     if not query or index.get("stock_source") == "json_error":
         return []
     if not force and os.getenv("INVOICE_NAME_FALLBACK", "1").lower() in {"0", "false", "off"}:
         return []
+    from .product_terms import lookup_name, context_pattern, contextual_options
+    query = lookup_name(query)
+    pattern = context_pattern(query)
+    if pattern and analog_only and analogs_enabled() and os.getenv("INVOICE_V5_FALLBACK", "1").lower() not in {"0", "false", "off"}:
+        return [c for c in contextual_options(query, index["items"], pattern) if not eligible or eligible(c)]
     old = [] if analog_only else _legacy(query, index, force=force)
     if eligible:
         old = [c for c in old if eligible(c)]
@@ -269,13 +278,14 @@ def suggestions(query, index, *, force=False, eligible=None, analog_only=False, 
     try:
         cards = index["items"]
         exact = [] if analog_only else [c for c in _semantic(query, cards) if not eligible or eligible(c)]
-        if exact or semantic_only or os.getenv("INVOICE_FUNCTIONAL_ANALOGS", "1").lower() in {"0", "false", "off"}:
+        if exact or semantic_only or not analogs_enabled():
             return exact
         snapshot = knowledge.version()
+        preferred = [c for c in knowledge.family_options(query, cards, snapshot) if not eligible or eligible(c)]
         ranked = [c for c in knowledge.analogs(query, cards, snapshot) if not eligible or eligible(c)]
         if not ranked:
-            return knowledge.category_analogs(query, index, snapshot, eligible)
-        if all(c.get("expanded_profile") for c in ranked):
+            ranked = knowledge.category_analogs(query, index, snapshot, eligible)
+        elif all(c.get("expanded_profile") for c in ranked):
             try:
                 prior = knowledge.category_analogs(query, index, snapshot, eligible)
             except FileNotFoundError:
@@ -284,6 +294,9 @@ def suggestions(query, index, *, force=False, eligible=None, analog_only=False, 
             ranked.extend(c for c in prior if not (c.get('id') or c.get('code')) or
                           (c.get('id') or c.get('code')) not in seen)
             ranked.sort(key=lambda c: -c['score'])
+        if preferred:
+            keys = {c.get('id') or c['name'] for c in preferred}
+            return preferred + [c for c in ranked if (c.get('id') or c['name']) not in keys]
         return ranked
     except FileNotFoundError:
         return []

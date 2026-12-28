@@ -25,3 +25,19 @@ def test_pipe_pressure_is_not_diameter():
 def test_thread():
     assert features('Муфта с внешней резьбой 20х3/4"')['резьба'] == 'наружная'
     assert features('Муфта с вн. рез. 20х3/4"')['резьба, дюймы'] == .75
+
+
+def test_grinder_diameter():
+    source = 'Болгарка CROWN Ø230 CT13305S'
+    other = 'Угловая шлифмашина CROWN CT13034 , 1300Вт, 180мм, 220В/50Гц'
+    assert features(source)['диаметр диска, мм'] == 230
+    assert features(other)['диаметр диска, мм'] == 180
+    assert adjustment(source, other)[0] > adjustment(source, other.replace('180мм', '125мм'))[0]
+
+
+def test_cutting_disc_size_and_use():
+    from App.invoicing.attribute_rank import size_priority
+    source = 'Диск отрезной по металлу 180х1,8'
+    assert size_priority(source, 'Диск отрезной по металлу 180х1,6')
+    assert not size_priority(source, 'Диск отрезной по камню 180х1,6')
+    assert not size_priority(source, 'Диск отрезной по металлу 125х1,6')

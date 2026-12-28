@@ -236,6 +236,76 @@ def _finite_number(value):
     return number if number.is_finite() else None
 
 
+def _fill_draft(items, sources, selections, warnings):
+    from .product_terms import is_service_name
+    from collections import Counter
+    from .catalog_1c import catalog, sufficient_stock
+    from .name_fallback import suggestions
+    from .attribute_rank import adjustment
+
+    # Reserve confirmed rows first, then ordinary matches, then documentary alternatives.
+    index = catalog()
+    used = Counter()
+    pending = []
+    for row in items:
+        if row.get("catalog_id") and row["name"] and not row["service"]:
+            used[row["catalog_id"]] += Decimal(row["quantity"])
+
+    def available(card, quantity):
+        return (card and not card.get("service") and card.get("unit") and
+                sufficient_stock(card, used[card["id"]] + quantity))
+
+    def assign(row, product, quantity):
+        card = catalog_item(product["id"])
+        key = card["id"]
+        used[key] += quantity
+        row.update(name=card["name"], unit=card["unit"], catalog_id=key,
+                   code=card.get("code"), uuid=card.get("uuid"), match_status="suggested",
+                   suggestion_score=product["score"], suggestion_method=product.get("match_method"),
+                   suggestion_differences=[r for r in adjustment(row["source_name"], product["name"])[1]
+                                           if "→" in r])
+        if product.get("match_method") in {"functional_analog", "category_analog"}:
+            row["documentary_analog"] = True
+            row["suggestion_reasons"] = product.get("reasons", [])
+            from .automatic_identity import conflicting_use
+            if conflicting_use(row["source_name"], card["name"]):
+                row["suggestion_differences"].append("Отличается материал или назначение")
+            for reason in row["suggestion_reasons"]:
+                if (reason.startswith(("Насадка", "Сливная арматура")) or "→" in reason
+                        or "не подтверждено" in reason) and reason not in row["suggestion_differences"]:
+                    row["suggestion_differences"].append(reason)
+        if product.get("match_method") == "ai_matching":
+            row.update({k: product[k] for k in ("ai_source_name", "ai_source_article", "ai_status",
+                        "ai_risks", "ai_basis", "ai_file") if k in product})
+        warnings.append(f"Подтвердите предложенную номенклатуру 1С: {row['source_name']}")
+
+    for row in items:
+        source = sources[row["source_index"]]
+        if row["name"] or selections.get(row["row_id"]) or row["service"] or source.get("line_kind") == "service":
+            continue
+        if is_service_name(row["source_name"]):
+            continue
+        quantity = Decimal(row["quantity"])
+        if quantity <= 0:
+            continue
+        product = suggest_catalog(row["source_name"], source.get("article"),
+                                  receipt_price=str(source.get("price") or ""), required_quantity=quantity)
+        if product and available(catalog_item(product["id"]), quantity):
+            assign(row, product, quantity)
+        elif index.get("stock_source") == "json":
+            pending.append(row)
+
+    for row in pending:
+        quantity = Decimal(row["quantity"])
+        options = suggestions(row["source_name"], index, analog_only=True,
+                              eligible=lambda card: available(card, quantity))
+        for product in options:
+            if not available(catalog_item(product.get("id")), quantity):
+                continue
+            assign(row, product, quantity)
+            break
+
+
 def build_generation(receipt, selections=None, suggest=False, database_id=None, *, vat_in_line_amounts=True, preserve_receipt_quantities=False):
     database_id = database_id or database_context()
     # An unresolved OCR cell must not crash the invoice preview. Keep the row,
@@ -310,24 +380,6 @@ def build_generation(receipt, selections=None, suggest=False, database_id=None, 
             row["match_status"] = "unmatched"
         row.update(row_id=row_id, source_index=index, source_name=source_name,
                    source_quantity=str(source["quantity"]), source_price=str(source["price"]), source_amount=str(net[index]))
-        if suggest and not row["name"] and not selection:
-            product = suggest_catalog(source_name, source.get('article'),
-                                      receipt_price=str(source.get('price') or ''),
-                                      required_quantity=source.get('quantity'))
-            if product:
-                service = product.get("service", product["unit"].rstrip(".") == "усл")
-                quantity = Decimal(1) if service else Decimal(row["quantity"])
-                row.update(name=product["name"], unit=product["unit"], catalog_id=product["id"], match_status="suggested",
-                           service=service,
-                           suggestion_score=product["score"], quantity=str(quantity),
-                           price=str((amount / quantity).quantize(UNIT_PRICE_STEP, rounding=ROUND_HALF_UP)) if quantity else "0")
-                row['suggestion_method']=product.get('match_method')
-                from .attribute_rank import adjustment
-                row['suggestion_differences'] = [reason for reason in adjustment(source_name, product['name'])[1]
-                                                 if '→' in reason]
-                if product.get('match_method')=='ai_matching':
-                    row.update({key:product[key] for key in ('ai_source_name','ai_source_article','ai_status','ai_risks','ai_basis','ai_file') if key in product})
-                warnings.append(f"Подтвердите предложенную номенклатуру 1С: {source_name}")
         if (not vat_in_line_amounts or preserve_receipt_quantities) and not valid_selection:
             # Automatic catalog/learned identity must not reprice the receipt.
             # An explicit operator quantity conversion remains a separate action.
@@ -335,8 +387,6 @@ def build_generation(receipt, selections=None, suggest=False, database_id=None, 
             automatic_amount=amount if vat_in_line_amounts else net[index].quantize(CENT)
             automatic_price=(automatic_amount/quantity).quantize(UNIT_PRICE_STEP,rounding=ROUND_HALF_UP) if vat_in_line_amounts and quantity else Decimal(str(source.get('price') or 0))
             row.update(quantity=str(quantity), price=str(automatic_price), amount=str(automatic_amount))
-        if not row["name"]:
-            warnings.append(f"Выберите номенклатуру 1С: {source_name}")
         if Decimal(row["quantity"]) <= 0 or Decimal(row["price"]) <= 0:
             warnings.append(f"Проверьте количество и цену: {source['name']}")
         if row["name"] and not row["unit"]:
@@ -363,6 +413,11 @@ def build_generation(receipt, selections=None, suggest=False, database_id=None, 
             row["approved_targets"] = _unique_targets(allowed)
         row.pop("alternatives", None)
         items.append(row)
+    if suggest and items:
+        _fill_draft(items, source_rows, selections, warnings)
+    for row in items:
+        if not row["name"]:
+            warnings.append(f"Выберите номенклатуру 1С: {row['source_name']}")
     if not items:
         warnings.append("Нет товарных позиций")
     total = receipt.get("total")

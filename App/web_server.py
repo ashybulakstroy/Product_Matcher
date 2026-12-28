@@ -452,7 +452,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 selections = invoice_service.load_selections(job)
                 try:
                     model = invoice_service.invoice_model(receipt, selections=selections,
-                                                          database_id=self.invoice_context(job))
+                                                          database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False))
                 except ValueError as error:
                     return self.send_json(dict(error=str(error)), 409)
                 except Exception:
@@ -465,7 +465,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                         error="Счёт изменился после загрузки страницы. Обновите страницу и подтвердите заново.",
                         reasons=["Ревизия счёта не совпадает с подтверждаемой."]), 409)
                 try:
-                    fingerprint = contract.input_revision(receipt, selections, database_id=self.invoice_context(job))
+                    fingerprint = contract.input_revision(receipt, selections, database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False))
                     current = task
                     task, created = exchange.confirm(
                         task.task_id, model["revision"], fingerprint,
@@ -503,7 +503,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                         return 202, dict(error="Счёт ещё формируется или требует исправления.", state=task.state)
                     try:
                         selections = invoice_service.load_selections(job)
-                        fingerprint = contract.input_revision(job.result, selections, database_id=self.invoice_context(job))
+                        fingerprint = contract.input_revision(job.result, selections, database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False))
                         current_confirmation = (task.confirmed_at is not None and not task.stale_reason
                             and task.input_revision == fingerprint
                             and task.result.get('confirmation_origin') == 'operator')
@@ -513,7 +513,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                             if not allow_unconfirmed:
                                 return 202, dict(error="Ожидается веб-подтверждение для автоматического импорта.", state=task.state)
                             model = invoice_service.invoice_model(job.result, selections=selections,
-                                                                  database_id=self.invoice_context(job))
+                                                                  database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False))
                             reasons = invoice_service.exchange_reasons(model)
                             if reasons:
                                 return 202, dict(error="Черновик не завершён.", reasons=reasons, state=task.state)
@@ -776,7 +776,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 try:
                     model = invoice_service.invoice_model(job.result,
                                                           selections=invoice_service.load_selections(job),
-                                                          database_id=self.invoice_context(job))
+                                                          database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False))
                 except ValueError as error:
                     return self.send_json(dict(error=str(error)), 409)
                 except Exception:
@@ -800,7 +800,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 try:
                     model = invoice_service.invoice_model(job.result,
                                                           selections=invoice_service.load_selections(job),
-                                                          database_id=self.invoice_context(job))
+                                                          database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False))
                 except ValueError as error:
                     return self.send_json(dict(error=str(error)), 409)
                 try:
@@ -963,6 +963,9 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 payload = json.loads(data)
                 if not isinstance(payload, dict):
                     raise ValueError("Некорректные данные выбора номенклатуры.")
+                split_empty = payload.get("split_empty", False)
+                if not isinstance(split_empty, bool):
+                    raise ValueError("Неверный режим дробления")
                 selections = invoice_service.SelectionPayload(selections=payload.get("selections") or {})
                 clean = {row_id: entry.model_dump() for row_id, entry in selections.selections.items()}
             except (ValueError, TypeError, ValidationError) as error:
@@ -992,15 +995,16 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
             if action == "selections":
                 with job.condition:
                     previous = invoice_service.load_selections(job)
+                    previous_split = invoice_service.load_invoice_state(job).get("split_empty", False)
                 try:
-                    clean = invoice_service.save_selections(job, clean)
+                    clean = invoice_service.save_selections(job, clean, split_empty=split_empty)
                 except OSError as error:
                     return self.send_json(dict(error=str(error)), 500)
-                if clean != previous:
+                if clean != previous or previous_split != split_empty:
                     exchange.invalidate_job(
                         job.id, "Связи номенклатуры изменены после подтверждения; подтвердите результат заново.")
             try:
-                model = invoice_service.invoice_model(job.result, selections=clean,
+                model = invoice_service.invoice_model(job.result, selections=clean, split_empty=split_empty,
                                                       database_id=self.invoice_context(job))
                 if action == "preview-pdf":
                     pdf = invoice_service.render_invoice(model, model["revision"], model["token"])

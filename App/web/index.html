@@ -175,6 +175,10 @@
               <button id="invoice-train" class="button button-white" type="button" title="Запоминает подтверждённые соответствия для будущих документов">Запомнить связи на будущее</button>
             </span>
           </summary>
+          <div class="inv-split">
+            <label><input type="checkbox" id="invoice-split" autocomplete="off"> Дробить пустые строки на несколько позиций 1С</label>
+            <span id="invoice-split-info" role="status"></span>
+          </div>
           <p id="invoice-autosave-status" class="invoice-note" role="status" aria-live="polite">Выбор аналога сохраняется автоматически только для этой квитанции.</p>
           <ol id="invoice-rows" class="invoice-rows-list"></ol>
           <p class="invoice-note">Кандидаты показываются до 10 вариантов, но связь подтверждает только оператор — автоматических подтверждений нет.</p>

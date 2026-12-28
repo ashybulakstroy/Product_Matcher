@@ -44,7 +44,7 @@ def fingerprint(payload: dict) -> str:
     return hashlib.sha256(_canonical(payload)).hexdigest()
 
 
-def input_revision(receipt: dict, selections: dict | None = None, *, database_id=None) -> str:
+def input_revision(receipt: dict, selections: dict | None = None, *, database_id=None, split_empty=False) -> str:
     """Identifies the inputs a confirmation was made from.
 
     Changes to the receipt, saved selections, catalog files or the issuer make
@@ -58,6 +58,8 @@ def input_revision(receipt: dict, selections: dict | None = None, *, database_id
         "catalog_signature": _catalog_signature(database_id=database_id),
         "issuer_signature": _issuer_signature(),
     }
+    if split_empty:
+        payload["split_empty"] = True
     return hashlib.sha256(_canonical(payload)).hexdigest()
 
 
@@ -159,7 +161,7 @@ def build_snapshot(task, model: dict, receipt: dict, version: int, now: float | 
             "row_id": row_id,
             "match_status": match_status,
             "photo_id": task.job_id,
-            "source": _source(row, receipt_lines.get(row_id)),
+            "source": _source(row, receipt_lines.get(str(row.get("split_parent", row_id)))),
             "target": target,
             "allowed_targets": allowed,
             "selection_policy": "approved_alternatives" if match_status in {"remembered", "learned"} else "explicit",
