@@ -80,6 +80,61 @@ def stripe(gray, cells):
     return i,round(float(signal[i]),3),len(profiles)
 
 
+def plain_digits(image, *, strict=False):
+    """Isolated integer digits in number and quantity cells, without currency."""
+    gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+    ink=cv2.threshold(gray,0,255,cv2.THRESH_BINARY_INV|cv2.THRESH_OTSU)[1]
+    components=cv2.connectedComponentsWithStats(ink)[2][1:]
+    if strict:
+        # Never silently drop punctuation, a sign, a border or a second line.
+        if not 1 <= len(components) <= 7:
+            return
+        x,y,w,h,area = components[np.argsort(components[:,0])].T
+        if (min(h) < 8 or min(h) < .78*max(h) or np.ptp(y) > .22*max(h)
+                or min(w) < 2 or max(w/h) > .92 or min(area) < 12
+                or min(x) == 0 or min(y) == 0 or max(x+w) >= ink.shape[1]
+                or max(y+h) >= ink.shape[0] or np.any(x[1:] < (x+w)[:-1])):
+            return
+    for x,y,w,h,area in sorted(components,key=lambda c:c[0]):
+        if h<8 or w<2 or area<12 or w>h or not x or not y or x+w>=ink.shape[1] or y+h>=ink.shape[0]:
+            continue
+        width=max(3,min(18,round(24*w/h)))
+        patch=np.zeros((26,20),np.float32)
+        left=(20-width)//2
+        patch[1:25,left:left+width]=cv2.resize(ink[y:y+h,x:x+w],(width,24))/255
+        yield x,patch
+
+
+def read_integers(images):
+    """Batch isolated digits, leaving uncertain cells to the normal recognizer."""
+    patches, spans = [], {}
+    for key, image in images.items():
+        start = len(patches)
+        patches.extend(patch for _, patch in plain_digits(image, strict=True))
+        if len(patches) > start:
+            spans[key] = slice(start, len(patches))
+    if not patches:
+        return {}
+    probs = predict(np.stack(patches), load_weights())
+    results = {}
+    for key, span in spans.items():
+        digits = probs[span]
+        confidence = float(digits.max(axis=1).min())
+        if confidence >= .995:
+            results[key] = (''.join(map(str, digits.argmax(axis=1))), confidence)
+    return results
+
+
+def read_ordinal(image):
+    """Read the printed digits without supplying the expected row number."""
+    parts = list(plain_digits(image))
+    if not 1 <= len(parts) <= 4:
+        return None
+    probs = predict(np.stack([patch for _, patch in parts]), load_weights())
+    return dict(text=''.join(map(str, probs.argmax(axis=1))),
+                confidence=float(probs.max(axis=1).min()), model_id='thermal_cnn')
+
+
 def band(im):
     gray=cv2.cvtColor(im,cv2.COLOR_BGR2GRAY) if im.ndim==3 else im
     a=cv2.resize(gray,(180,round(180*len(gray)/gray.shape[1])),interpolation=cv2.INTER_CUBIC)

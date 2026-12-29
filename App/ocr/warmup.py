@@ -1,7 +1,7 @@
 """Background, lane-aware RapidOCR startup warmup.
 
 Primary: separate PP-OCRv6 Tiny workers for text and numbers.
-Secondary: optional existing v5 Cyrillic sessions for footer / E4; NO English.
+Secondary: digit CNN and optional V5 sessions for names, footer and E4.
 Does not import the pipeline or heavy OCR dependencies on module import.
 """
 from __future__ import annotations
@@ -134,6 +134,9 @@ def _worker(is_ocr_busy=None):
 
     try:
         if setting('OCR_WARMUP_SECONDARY', '1') == '1':
+            if setting('OCR_GRID_ORDINAL_CHECK','1') == '1':
+                from .thermal_digits import read_ordinal
+                _track('Thermal CNN / нумерация', lambda: read_ordinal(num_sample))
             amount = _synthetic('41250')
             for lane in ('table_names', 'extra_names'):
                 if lane == 'extra_names' and (setting('OCR_SPLIT_ROWS','1') != '1' or

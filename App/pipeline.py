@@ -46,6 +46,33 @@ def number(text):
     return parse_number(text)
 
 
+def _verify_integer_reads(cells, readouts, footer, stats, on_price):
+    """Require an independently printed total before retaining CNN integers."""
+    selected = [c for c in cells if c.column_id in ('quantity','price') and
+                readouts[c.row_id,c.column_id].get('model_id') == 'thermal_cnn']
+    if not selected:
+        return
+    expected = number((footer or {}).get('total'))
+    amount = Decimal(0)
+    for cell in cells:
+        if cell.column_id != 'quantity':
+            continue
+        q, p = (number(readouts[cell.row_id,k]['text']) for k in ('quantity','price'))
+        if q is None or p is None or q <= 0 or p <= 0:
+            break
+        amount += q*p
+    else:
+        if expected == amount and footer.get('boxed'):
+            stats['cnn_verified'] = len(selected)
+            return
+    from .ocr.engine import inference_lane
+    start = time.perf_counter()
+    with inference_lane('table_numeric'):
+        checked, _ = read_cells(selected, on_price=on_price)
+    readouts.update(checked)
+    stats.update(cnn_rechecked=len(selected), cnn_recheck_ms=round((time.perf_counter()-start)*1000,3))
+
+
 def has_multiple_consistent_footer_values(matrix):
     """Only flag distinct totals that belong to complete matrix solutions."""
     values = {number(solution.get('footer')) for solution in matrix.get('solutions', [])}
@@ -393,7 +420,25 @@ def _process_route_body(data, profile, job_dir, rectify):
                 _value = dict(read_line(cell) or {})
             return {**_value, 'model_id':_LAST_REC_MODEL.get(),
                     'wall_ms':round((time.perf_counter()-_t)*1000,3)}
-        _ordinals, _ordinal_crops = inspect_ordinals(rect, columns.get('number'), cell_crop, _read_ordinal)
+        from .ocr.thermal_digits import read_ordinal
+        from .ocr.experiment_rec_trace import record_rec
+        from types import SimpleNamespace
+        def primary_ordinal(cell, row):
+            start = time.perf_counter()
+            try:
+                digit = read_ordinal(cell)
+            except (OSError, ValueError, KeyError, cv2.error):
+                digit = None
+            elapsed = (time.perf_counter()-start)*1000
+            if digit:
+                with rec_scope([(row,'number')], 'grid_printed_ordinal'):
+                    record_rec(model='thermal_cnn', ms=elapsed, image=cell,
+                               result=SimpleNamespace(txts=[digit['text']], scores=[digit['confidence']]))
+                if digit['confidence'] >= .95 and digit['text'] == str(row):
+                    return dict(digit, wall_ms=round(elapsed, 3))
+            # Confirm any possible grid shift with the original reader.
+            return _read_ordinal(cell, row)
+        _ordinals, _ordinal_crops = inspect_ordinals(rect, columns.get('number'), cell_crop, primary_ordinal)
         _ordinal_trace = {'initial':_ordinals,'status':_ordinals['status'],'attempts':[]}
         _ordinal_file = job_dir/'grid_ordinals.json'
         def _save_ordinals():
@@ -474,6 +519,18 @@ def _process_route_body(data, profile, job_dir, rectify):
         return png(image)
     file_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='grid-output')
     original_png = file_pool.submit(prepare_files)
+    from contextvars import copy_context
+    from functools import partial
+    price_context = copy_context()
+    price_retries = {}
+    # Use the existing output worker once encoding is done. Its caller context
+    # selects the original V5 session, not the numeric worker's Tiny session.
+    def read_original_price(idx):
+        with rec_scope([(idx,'price')], 'uncropped_price'):
+            return read_line(crop_map[idx,'price'])
+    def schedule_price(idx, text):
+        if number(text) is None and idx not in price_retries:
+            price_retries[idx] = file_pool.submit(price_context.copy().run, read_original_price, idx)
     try:
         parallel_footer = None
         deferred_total = []
@@ -498,7 +555,12 @@ def _process_route_body(data, profile, job_dir, rectify):
                 return footer_result
             readouts, batch_stats, parallel_footer = read_parallel(
                 cell_requests, read_footer_and_candidates,
-                read_cells, batch_size=positive_int('OCR_REC_BATCH_NUM',8), ordinal_reader=ordinal_reader)
+                partial(read_cells, on_price=schedule_price,
+                        integer_cnn='printed_total' not in columns and rect.info.get('amount_polygon') is not None
+                        and setting('OCR_INTEGER_CNN','1') == '1'),
+                batch_size=positive_int('OCR_REC_BATCH_NUM',8), ordinal_reader=ordinal_reader)
+            _verify_integer_reads(cell_requests, readouts, parallel_footer, batch_stats, schedule_price)
+            batch_stats['early_price_retries'] = sorted(price_retries)
         else:
             if ordinal_reader:
                 profile.phase('Сверка печатной нумерации строк')
@@ -537,8 +599,8 @@ def _process_route_body(data, profile, job_dir, rectify):
             'source_bbox':[], 'blocks':[]}}
         cells.update({field:readouts[(idx,field)] for field in field_order})
         if number(cells['price']['text']) is None:
-            with rec_scope([(idx,'price')], 'uncropped_price'):
-                observed = read_line(crop_map[idx,'price'])
+            future = price_retries.get(idx)
+            observed = future.result() if future is not None else read_original_price(idx)
             if observed and observed['confidence']>=.9 and number(observed['text']) is not None:
                 cells['price'].update(**observed,strategy='uncropped_price',model_id='v5_cyrillic_mobile')
         if not str(cells['quantity'].get('text') or '').strip():
@@ -1431,6 +1493,17 @@ def _check_total_variants(variants, best, value, attempts, deferred=None):
 
 def _confirm_boxed_total(footer, rows, deferred):
     value = Decimal(footer['total'])
+    crop = footer.pop('_verification_crop', None)
+    if (crop is not None and any(row['line_total'] is None for row in rows)
+            and footer['lines'][0]['confidence'] >= .90 and len(crop) >= 18):
+        # Missing prices prevent arithmetic confirmation. Keep optical evidence
+        # for numeric recovery only if a second crop agrees.
+        from .ocr.engine import inference_lane
+        with inference_lane('footer'), rec_scope(['receipt_total'], 'grid_boxed_total_verify'):
+            check = read_line(crop[2:-2])
+        if check and check['confidence'] >= .90 and number(check['text']) == value:
+            footer['attempts'][0]['optical_confirmation'] = check
+            return True
     matches = (all(row['line_total'] is not None for row in rows)
                and sum(Decimal(row['line_total']) for row in rows) == value)
     if deferred:
@@ -1477,6 +1550,7 @@ def read_boxed_total(image, polygon, bottom, *, deferred=None):
     line['bbox'] = [top[0].tolist(),top[-1].tolist(),lower[-1].tolist(),lower[0].tolist()]
     attempt = dict(strategy='grid_boxed_total',total=str(value),lines=[line], reread_attempts=reread_attempts)
     return dict(boxed=True,total=str(value),lines=[line],attempts=[attempt],y_bottom=bottom,
+                _verification_crop=crop if not reread_attempts else None,
                 footer_focus=dict(status='grid_boxed_total',accepted=True,result=str(value)))
 
 

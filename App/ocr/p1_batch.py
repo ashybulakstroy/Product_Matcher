@@ -41,7 +41,8 @@ def _convert(cell, text, score):
 
 
 @_deep_timed("ocr", "App/ocr/p1_batch.py:read_batches")
-def read_batches(cells, *, batch_size=8, budget_multiplier=1, mode="batch", unlimited_roi=False):
+def read_batches(cells, *, batch_size=8, budget_multiplier=1, mode="batch", unlimited_roi=False,
+                 on_price=None, integer_cnn=False):
     """Read one-line cells as batches, fallback to legacy for multiline cells.
 
     Returns (dict[(row_id, column_id)] -> legacy cell result, stats).
@@ -118,6 +119,23 @@ def read_batches(cells, *, batch_size=8, budget_multiplier=1, mode="batch", unli
                  numeric_roi_skipped_cells=skipped_cells,
                  numeric_roi_crop_exceeded=(not unlimited_roi and crop_seconds > crop_limit_s),
                  numeric_roi_changed=sum(info.get('changed',False) for info in roi_metadata.values()))
+    integers = {}
+    if integer_cnn and mode == 'cell':
+        from .thermal_digits import read_integers
+        images = {(c.row_id,c.column_id):c.image for c in working
+                  if c.column_id == 'quantity' or (c.column_id == 'price' and
+                      roi_metadata.get((c.row_id,c.column_id),{}).get('currency_removed_before_ocr'))}
+        if images:
+            started = perf_counter()
+            try:
+                integers = read_integers(images)
+            except Exception as exc:
+                report_issue(source='thermal_cnn', operation='integer_batch', kind='model_exception',
+                             error=exc, fallback='read_cell')
+            if integers:
+                record_rec(keys=[f'{i}:{field}' for i,field in integers], model='thermal_cnn',
+                           stage='primary_integers', ms=(perf_counter()-started)*1000,
+                           image=[images[k] for k in integers])
     for cell in working:
         key = (cell.row_id, cell.column_id)
         if _debug is not None:
@@ -126,13 +144,19 @@ def read_batches(cells, *, batch_size=8, budget_multiplier=1, mode="batch", unli
             _ltr.started(cell.column_id)
             _cell_t0=rec_counter() if _debug is not None else None
             try:
-                with rec_scope([key], 'primary_rec_cell'):
-                    item = read_cell(cell.image, cell.row_id, cell.column_id, cell.offset)
+                if key in integers:
+                    item = _convert(cell, *integers[key])
+                    item['model_id'] = 'thermal_cnn'
+                else:
+                    with rec_scope([key], 'primary_rec_cell'):
+                        item = read_cell(cell.image, cell.row_id, cell.column_id, cell.offset)
                 item['source_bbox'] = cell.source_bbox
                 if cell.column_id == 'name':
                     item['text_ocr_strategy'] = item.get('strategy', 'direct_or_detector')
                 item['strategy'] = 'primary_rec_cell'
                 out[key] = item
+                if cell.column_id == 'price' and on_price is not None:
+                    on_price(cell.row_id, item['text'])
                 _ltr.observe(key, item)
                 _live_receipt.observe(key, item)
                 stats['cell_calls'] += 1
@@ -292,10 +316,11 @@ def read_batches(cells, *, batch_size=8, budget_multiplier=1, mode="batch", unli
 
 
 @_deep_timed("ocr", "App/ocr/p1_batch.py:read_cells")
-def read_cells(cells, *, batch_size=8):
+def read_cells(cells, *, batch_size=8, on_price=None, integer_cnn=False):
     """Prepare all ROI without a time cap, then recognize individually by column."""
     order = {'name':0, 'quantity':1, 'price':2, 'printed_total':3}
     ordered = sorted(cells, key=lambda c:(order.get(c.column_id,4), c.row_id))
-    results, stats = read_batches(ordered, batch_size=batch_size, mode='cell', unlimited_roi=True)
+    results, stats = read_batches(ordered, batch_size=batch_size, mode='cell', unlimited_roi=True,
+                                  on_price=on_price, integer_cnn=integer_cnn)
     stats['roi_budget_scope'] = 'unlimited'
     return results, stats

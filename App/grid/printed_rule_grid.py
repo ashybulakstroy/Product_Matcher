@@ -452,6 +452,60 @@ def align_printed_rows(image, rotation, shape, rows, rails):
     return adjusted
 
 
+def recover_curved_tail(gray, shape, rows, rails):
+    """Trace continuous ink across an oversized gap ending in a weak border."""
+    if len(rows) < 4 or rows[-1].support >= .31 or len(rails) != 5:
+        return rows
+    mid = shape[1]/2
+    heights = np.diff([row.at(mid) for row in rows])
+    if heights[-1] < max(40, 1.5*np.median(heights[:-1])):
+        return rows
+    scale = gray.shape[1]/shape[1], gray.shape[0]/shape[0]
+    left, right = rails[0].at(rails[0].stop), rails[-1].at(rails[-1].stop)
+    if right-left < 100:
+        return rows
+    xs = np.arange(left+3, right-3, .5)
+    start = int(min(rows[-2].at(xs)))+6
+    stop = min(shape[0]-2, max(r.stop for r in rails)+12)
+    if stop-start < 30:
+        return rows
+    samples = ridge_scores(gray, xs, np.zeros_like(xs), 0, np.arange(start-2,stop+2,.5), scale).astype(np.float32)
+    ink = (np.minimum(samples[:-8], samples[8:])-samples[4:-4] > 6).astype(np.float32)
+    # Follow the strongest paths from left to right with bounded slope.
+    scores = cv2.blur(ink,(7,1))[:,::7]
+    best = scores[:,0]
+    paths = []
+    for column in scores.T[1:]:
+        choices = np.lib.stride_tricks.sliding_window_view(np.pad(best,2,constant_values=-np.inf),5)
+        paths.append(choices.argmax(axis=1)-2)
+        best = column + choices.max(axis=1)
+    peaks = np.flatnonzero((best == cv2.dilate(best[:,None],np.ones((25,1),np.uint8))[:,0])
+                           & (best > .48*scores.shape[1]))
+    added = []
+    for peak in peaks:
+        trace = [peak]
+        for step in reversed(paths):
+            trace.append(trace[-1]+step[trace[-1]])
+        curve = np.polyval(np.polyfit(xs[::7],start+.5*np.array(trace[::-1]),2),xs)
+        if np.min(curve-(added or rows[:-1])[-1].at(xs)) < 8:
+            continue
+        columns = [r.at(np.median(curve)) for r in rails]
+        if min(np.diff(columns)) < 8:
+            continue
+        values = ridge_scores(gray,xs,curve,0,[-2,0,2],scale).astype(np.float32)
+        hits = np.minimum(values[0],values[2])-values[1] > 6
+        votes = [hits[(xs>a+2)&(xs<b-2)].mean() for a,b in zip(columns,columns[1:])]
+        if min(votes) >= .4 and hits.mean() >= .57:
+            added.append(Rule(0,xs[::7],curve[::7],round(left),round(right),float(hits.mean()),"curved_printed_ridge"))
+    if len(added) < 2:
+        return rows
+    # Require the replacement border to terminate at the vertical rules.
+    errors = [abs(added[-1].at(r.at(r.stop))-r.stop) for r in rails]
+    if np.median(errors) > max(10, .03*shape[0]):
+        return rows
+    return rows[:-1]+added
+
+
 def recover_rows(image, rotation, shape, rows, rails):
     """Look between consecutive rows for a narrow ridge spanning the columns."""
     gray = image if rotation == 0 and image.ndim == 2 else cv2.cvtColor(
@@ -525,7 +579,7 @@ def recover_rows(image, rotation, shape, rows, rails):
             recovered.insert(0,added)
         else:
             recovered.append(added)
-    return recovered
+    return recover_curved_tail(gray, shape, recovered, rails)
 
 
 def _row_samples(rule, start, end):

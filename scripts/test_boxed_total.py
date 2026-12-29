@@ -9,6 +9,23 @@ from App import pipeline
 
 
 class BoxedTotalTests(unittest.TestCase):
+    def test_missing_price_requires_two_confident_optical_readings(self):
+        for total, first, text, second, expected, calls in [
+            (None, .91, '100,00', .95, True, 1),
+            (None, .91, '101', .95, False, 1),
+            (None, .91, '100', .89, False, 1),
+            (None, .89, '100', .95, False, 0),
+            ('101', .91, '100', .95, False, 0),
+            ('100', .91, '100', .95, True, 0),
+        ]:
+            footer = dict(total='100', lines=[dict(text='100', confidence=first)],
+                          attempts=[{}], _verification_crop=np.zeros((22, 80), np.uint8))
+            with self.subTest(total=total, first=first, text=text, second=second), patch.object(
+                    pipeline, 'read_line', return_value=dict(text=text, confidence=second)) as read:
+                ok = pipeline._confirm_boxed_total(footer, [dict(line_total=total)], [])
+                self.assertEqual((ok, read.call_count), (expected, calls))
+                self.assertNotIn('_verification_crop', footer)
+
     def run_reads(self, row_total, readings):
         deferred = []
         crop = np.zeros((24, 90, 3), dtype=np.uint8)

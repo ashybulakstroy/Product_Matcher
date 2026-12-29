@@ -233,6 +233,18 @@ def crop_numeric_ink(image):
     if xs.max()-xs.min()+1 >= w*.92 and ys.max()-ys.min()+1 >= h*.90:
         ink = _discard_isolated_rim_strokes(ink)
         ys, xs = np.nonzero(ink)
+    if h >= 65 and (ys[0] == 0 or ys[-1] == h-1) and ys[-1]-ys[0] >= h*.5:
+        # A short rail can enter a corner of a tall cell. Ignore it only
+        # for bounding the ink, never erase pixels from the source image.
+        corner = ((xs == 0) | (xs == w-1)) & ((ys < h*.2) | (ys >= h*.8))
+        if corner.any():
+            body = ys[~corner]
+            edge = ys[corner]
+            if (body.size >= 12 and 7 <= body[-1]-body[0] <= h*.4
+                    and edge.size >= 3 and np.all(xs[corner] == xs[corner][0])
+                    and edge[-1]-edge[0]+1 == edge.size
+                    and (body[0]-edge[-1] > h*.15 or edge[0]-body[-1] > h*.15)):
+                ys, xs = body, xs[~corner]
     x0, x1 = int(xs.min()), int(xs.max()) + 1
     y0, y1 = int(ys.min()), int(ys.max()) + 1
     width, height = x1-x0, y1-y0

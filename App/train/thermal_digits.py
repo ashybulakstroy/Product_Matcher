@@ -3,22 +3,7 @@ import argparse,base64,json,re
 from pathlib import Path
 import cv2,numpy as np,torch
 from torch import nn
-from App.ocr.thermal_digits import slots,predict,footer_slots,masked_rank
-
-
-def plain_digits(image):
-    """Isolated integer digits in number and quantity cells, without currency."""
-    gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
-    ink=cv2.threshold(gray,0,255,cv2.THRESH_BINARY_INV|cv2.THRESH_OTSU)[1]
-    components=cv2.connectedComponentsWithStats(ink)[2][1:]
-    for x,y,w,h,area in sorted(components,key=lambda c:c[0]):
-        if h<8 or w<2 or area<12 or w>h or not x or not y or x+w>=ink.shape[1] or y+h>=ink.shape[0]:
-            continue
-        width=max(3,min(18,round(24*w/h)))
-        patch=np.zeros((26,20),np.float32)
-        left=(20-width)//2
-        patch[1:25,left:left+width]=cv2.resize(ink[y:y+h,x:x+w],(width,24))/255
-        yield x,patch
+from App.ocr.thermal_digits import slots,predict,footer_slots,masked_rank,plain_digits
 
 
 def verified_digits(folder):
