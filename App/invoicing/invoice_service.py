@@ -20,6 +20,7 @@ from typing import Any
 from pydantic import BaseModel, Field, StrictBool, StrictStr, ValidationError, model_validator
 
 from App.invoicing import invoice_generation as generation
+from .invoice_identity import duplicate_rows
 from App.invoicing.catalog_1c import catalog, sufficient_stock, with_catalog_snapshot
 from App.invoicing.receipt_adapter import snapshot_from_receipt, to_generation_source
 from App.invoicing.transform_candidates import proposals, resolve_source, search_sources
@@ -67,6 +68,12 @@ class SelectionEntry(BaseModel):
 
 class SelectionPayload(BaseModel):
     selections: dict[StrictStr, SelectionEntry]
+
+    @model_validator(mode="after")
+    def unique_products(self):
+        for row, first in duplicate_rows((key, item.model_dump()) for key, item in self.selections.items()):
+            raise ValueError(f"Товар 1С уже выбран в строке {first}. Для строки {row} выберите другой товар.")
+        return self
 
 
 def state_path(job: Any) -> Path:
@@ -300,10 +307,17 @@ def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
         if entry.get("catalog_id"):
             entry.setdefault("code", None)
         clean[str(row_id)] = entry
+    # Older documents may contain duplicates. Leave the original file untouched.
+    conflicts = list(duplicate_rows(clean.items()))
+    for row_id, _ in conflicts:
+        del clean[row_id]
     generation_result = generation.build_generation(source,
                                                     selections=clean or None,
                                                     suggest=suggest, database_id=database_id, vat_in_line_amounts=vat_text is not None,
                                                     preserve_receipt_quantities=True)
+    for row_id, first in conflicts:
+        generation_result["warnings"].append(
+            f"Строка {row_id}: прежний выбор уже занят строкой {first}. Проверьте повторный подбор.")
     amount_problems = _exact_amounts(source, generation_result)
     if split_empty and suggest:
         from .invoice_split import split_empty as distribute

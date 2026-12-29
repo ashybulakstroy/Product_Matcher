@@ -232,6 +232,8 @@ function renderRow(item,index){
         if(!response.ok)throw Error(data.error||'Товар недоступен');
         const option=(data.items||[]).find(candidate=>[candidate.id,candidate.code,candidate.uuid].filter(Boolean).map(String).includes(String(event.data.id)));
         if(!option||!hasStock(option))throw Error('Товар не найден или остатка недостаточно.');
+        const owner=occupiedBy(option,rowKey);
+        if(owner)throw Error('Товар уже используется в строке '+owner);
         if(INV.jobId!==jobId||INV.revision!==revision||INV.busy)throw Error('Квитанция изменилась или занята. Повторите выбор.');
         INV.picks.set(rowKey,{name:option.name,unit:option.unit||'шт',quantity:option.service?'1':String(item.source_quantity),
           service:!!option.service,catalog_id:option.id,code:option.code||null,accounting_price:option.accounting_price??null});
@@ -348,6 +350,18 @@ function sameCandidate(candidate,selected){
   return candidate.name===selected.name&&(candidate.unit||'шт')===(selected.unit||'шт');
 }
 
+function occupiedBy(option,rowId){
+  if(option.service)return null;
+  const key=value=>String(value||'').trim().toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ');
+  for(const row of INV.model.generation.items){
+    const owner=String(row.split_parent??row.row_id);
+    if(owner===String(rowId)||!row.name||row.service)continue;
+    if(sameCandidate(row,option)||key(row.name)===key(option.name)||
+       (row.code&&key(row.code)===key(option.code))||(row.uuid&&key(row.uuid)===key(option.uuid)))return owner;
+  }
+  return null;
+}
+
 function optionButton(option,item){
   const button=node('button','inv-option');
   button.type='button';button.disabled=INV.busy;
@@ -357,6 +371,12 @@ function optionButton(option,item){
   button.classList.toggle('is-selected',active);
   button.setAttribute('aria-pressed',String(active));
   button.title='Нажмите, чтобы выбрать этот аналог для текущей позиции';
+  const owner=occupiedBy(option,item.row_id);
+  if(owner){
+    button.disabled=true;
+    button.title='Товар уже используется в строке '+owner;
+    button.append(node('span','inv-option-meta',button.title));
+  }
   if(active){
     button.append(node('span','inv-option-selected','✓ Выбрано'));
     if(INV.selectionFeedback?.rowId===String(item.row_id)&&Date.now()<INV.selectionFeedback.until){

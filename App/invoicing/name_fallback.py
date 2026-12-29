@@ -261,6 +261,19 @@ def analogs_enabled():
 
 
 def suggestions(query, index, *, force=False, eligible=None, analog_only=False, semantic_only=False):
+    existing = _base_suggestions(query, index, force=force, eligible=eligible,
+                                 analog_only=analog_only, semantic_only=semantic_only)
+    if (not query or not analog_only or semantic_only or not analogs_enabled()
+            or index.get("stock_source") == "json_error"
+            or os.getenv("INVOICE_V5_FALLBACK", "1").lower() in {"0", "false", "off"}
+            or (not force and os.getenv("INVOICE_NAME_FALLBACK", "1").lower() in {"0", "false", "off"})):
+        return existing
+    from .document_graph import expand
+    from .product_terms import lookup_name
+    return expand(lookup_name(query), index, existing, eligible)
+
+
+def _base_suggestions(query, index, *, force=False, eligible=None, analog_only=False, semantic_only=False):
     if not query or index.get("stock_source") == "json_error":
         return []
     if not force and os.getenv("INVOICE_NAME_FALLBACK", "1").lower() in {"0", "false", "off"}:

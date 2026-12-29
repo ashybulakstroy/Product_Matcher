@@ -11,6 +11,7 @@ from App.invoicing.user_mapping import normalize_mapping_key
 from App.invoicing.catalog_1c import catalog_item, catalog_named_item, suggest_catalog
 from App.invoicing.receipt_names import torgsoft_name
 from App.invoicing.invoice_presentation import print_fields
+from .invoice_identity import product_keys, duplicate_rows
 from App.invoicing.transform_candidates import resolve_source
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -246,18 +247,34 @@ def _fill_draft(items, sources, selections, warnings):
     # Reserve confirmed rows first, then ordinary matches, then documentary alternatives.
     index = catalog()
     used = Counter()
+    occupied = set()
     pending = []
+    # Manual choices win over remembered and learned suggestions.
+    priority = sorted(items, key=lambda r: r.get("match_status") != "manual")
+    for row in priority:
+        if not row.get("name"):
+            continue
+        keys = product_keys(row)
+        if row.get("catalog_id") and not row.get("service"):
+            keys.update(product_keys(catalog_item(row["catalog_id"])))
+        if keys & occupied:
+            warnings.append(f"Строка {row['row_id']}: {row['name']} уже использован в счёте.")
+            row.update(name=None, unit="", catalog_id=None, code=None, uuid=None, match_status="unmatched")
+            continue
+        occupied.update(keys)
     for row in items:
         if row.get("catalog_id") and row["name"] and not row["service"]:
             used[row["catalog_id"]] += Decimal(row["quantity"])
 
     def available(card, quantity):
         return (card and not card.get("service") and card.get("unit") and
+                not product_keys(card).intersection(occupied) and
                 sufficient_stock(card, used[card["id"]] + quantity))
 
     def assign(row, product, quantity):
         card = catalog_item(product["id"])
         key = card["id"]
+        occupied.update(product_keys(card))
         used[key] += quantity
         row.update(name=card["name"], unit=card["unit"], catalog_id=key,
                    code=card.get("code"), uuid=card.get("uuid"), match_status="suggested",
@@ -291,6 +308,13 @@ def _fill_draft(items, sources, selections, warnings):
         product = suggest_catalog(row["source_name"], source.get("article"),
                                   receipt_price=str(source.get("price") or ""), required_quantity=quantity)
         if product and available(catalog_item(product["id"]), quantity):
+            if product.get("match_method") == "default_fallback" and index.get("stock_source") == "json":
+                from .document_graph import expand
+                from .name_fallback import analogs_enabled
+                from .product_terms import lookup_name
+                if analogs_enabled():
+                    product = expand(lookup_name(row["source_name"]), index, [product],
+                                     lambda card: available(card, quantity), default_only=True)[0]
             assign(row, product, quantity)
         elif index.get("stock_source") == "json":
             pending.append(row)
@@ -455,6 +479,8 @@ def build_generation(receipt, selections=None, suggest=False, database_id=None, 
 
 
 def invoice_document(receipt, generation):
+    for row, first in duplicate_rows((item["row_id"], item) for item in generation["items"]):
+        raise ValueError(f"Повтор товара 1С в строках {first} и {row}.")
     try:
         issuer = json.loads(ISSUER_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:

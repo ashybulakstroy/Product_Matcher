@@ -6,6 +6,7 @@ import re
 from .name_fallback import suggestions
 from .product_terms import is_service_name
 from .catalog_1c import catalog_item, sufficient_stock
+from .invoice_identity import product_keys
 
 CENT = Decimal("0.01")
 
@@ -24,7 +25,7 @@ def _options(query, index):
     return ranked
 
 
-def _plan(row, index, used):
+def _plan(row, index, used, occupied=None):
     required = Decimal(row["quantity"])
     groups = defaultdict(list)
     seen = set()
@@ -34,7 +35,9 @@ def _plan(row, index, used):
             continue
         seen.add(key)
         card = catalog_item(key)
-        if not card or card.get("service") or not card.get("unit"):
+        if not card or card.get("service") or not card.get("unit") or used[key]:
+            continue
+        if occupied and product_keys(card) & occupied:
             continue
         unit = card["unit"].strip().casefold().rstrip(".")
         if not sufficient_stock(card, used[key] + Decimal("0.001")):
@@ -48,7 +51,11 @@ def _plan(row, index, used):
             groups[unit].append((card, free))
     for options in groups.values():
         left, plan = required, []
+        taken = set()
         for card, free in options:
+            if product_keys(card) & taken:
+                continue
+            taken.update(product_keys(card))
             take = min(left, free)
             plan.append((card, take))
             left -= take
@@ -87,7 +94,10 @@ def _parts(row, plan):
 
 def split_empty(result, index, selections, sources):
     used = Counter()
+    occupied = set()
     for row in result["items"]:
+        if row.get("name"):
+            occupied.update(product_keys(row))
         if row.get("catalog_id") and row.get("name"):
             used[row["catalog_id"]] += Decimal(row["quantity"])
     output, notes = [], {}
@@ -98,7 +108,7 @@ def split_empty(result, index, selections, sources):
                 or Decimal(row["quantity"]) <= 0 or index.get("stock_source") != "json"):
             output.append(row)
             continue
-        plan, reason = _plan(row, index, used)
+        plan, reason = _plan(row, index, used, occupied)
         parts = _parts(row, plan)
         if not parts:
             notes[key] = reason or "Не удалось распределить сумму"
@@ -106,6 +116,7 @@ def split_empty(result, index, selections, sources):
             continue
         for card, quantity in plan:
             used[card["id"]] += quantity
+            occupied.update(product_keys(card))
         output.extend(parts)
         result["warnings"].append(f"Строка {key}. Проверьте дробление на {len(parts)} позиций 1С.")
     missing = {r["source_name"] for r in output if not r.get("name")}
