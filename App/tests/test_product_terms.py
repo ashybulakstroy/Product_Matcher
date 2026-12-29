@@ -4,6 +4,12 @@ from App.invoicing.attribute_rank import dimensional_distance
 
 
 @pytest.mark.parametrize("original,expected", [
+    ("Автомат ВA47-29 (3ф) 6ЗА ЕК", "Автомат ВА47-29 (3ф) 63А ЕК"),
+    ("МЕТАЛЛИСТ УШКО Праямое", "МЕТАЛЛИСТ Ушко прямое"),
+    ("Кольцо LТМ 020/15", "Кольцо LTM Ø20/15"),
+    ("PPR Кпипсы 232", "PPR Клипсы Ø32"),
+    ("PPR Муфта 232", "PPR Муфта Ø32"),
+    ("PPR 3аrпушка 040", "PPR Заглушка Ø40"),
     ("Ka6enb BBr Hr 3x6", "кабель ввг нг 3x6"),
     ("PPR OTBOA 025", "PPR отвод Ø25"),
     ("Eonrapka CROWN Ø230 CT13305S", "болгарка CROWN Ø230 CT13305S"),
@@ -12,6 +18,31 @@ from App.invoicing.attribute_rank import dimensional_distance
 ])
 def test_read_product_words_only(original, expected):
     assert lookup_name(original) == expected
+
+
+@pytest.mark.parametrize("tid,query,first,second", [
+    ("T0343", "Попугай (200 мм)", "Клещи переставные 250 мм", "Клещи переставные 300 мм"),
+    ("T1587", "PPR Мост Ø20", "Отвод ППР 20", "Отвод ППР с фланцем 20"),
+    ("T0964", "Короткая резьба Ø25", 'Ниппель 3/4"', 'Ниппель 1/2"'),
+])
+def test_document_alternatives(monkeypatch, tid, query, first, second):
+    from App.invoicing import product_knowledge as knowledge
+    rule = dict(type_id=tid, target=".", definition="", origin="catalog_18")
+    monkeypatch.setattr(knowledge, "reviewed_family", lambda *_: rule)
+    cards = [{"name": second}, {"name": first}]
+    assert [c["name"] for c in knowledge.family_options(query, cards, None)] == [first, second]
+
+
+def test_ppr_dimensions():
+    from App.invoicing.product_knowledge import _ppr_dimensions
+    assert _ppr_dimensions("PPR Американка Ø20/15 мама", True) == _ppr_dimensions(
+        'Муфта разъемная PPR с вн. рез. 20х1/2" Jakko', True)
+    assert _ppr_dimensions("PPR Муфта Переходник вн.- вн. О32/25", False) == {
+        "диаметр": "32", "отвод": "25"}
+
+
+def test_drill_diameter_before_length():
+    assert dimensional_distance("Сверло по металлу Ø5 (15 см)", "5.0 х 86 мм, сверло по металлу") == 0
 
 
 def test_thread_tool_context():

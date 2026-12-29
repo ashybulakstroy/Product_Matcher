@@ -158,6 +158,8 @@ def main():
     enrich(data, types)
     from scripts.enrich_reviewed_families import enrich as enrich_reviewed
     enrich_reviewed(data)
+    from scripts.enrich_catalog_terms import enrich as enrich_catalog
+    enrich_catalog(data)
     output = knowledge.FILE
     tmp = output.with_suffix(".json.new")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

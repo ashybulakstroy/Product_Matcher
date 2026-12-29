@@ -141,6 +141,26 @@ def _family_attributes(text):
     return fields
 
 
+def _ppr_dimensions(text, threaded):
+    text = text.casefold()
+    match = re.search(r"(?<!\w)[оø0]?([1-9]\d{1,2})\s*(?:[/хx-]\s*(\d+(?:/\d+)?))?", text)
+    if not match:
+        return {}
+    fields = {"диаметр": match[1]}
+    second = match[2]
+    if threaded:
+        if re.search(r"\b(?:мама|вн)\b", text):
+            fields["резьба"] = "внутренняя"
+        elif re.search(r"\b(?:папа|nana|нар)\b", text):
+            fields["резьба"] = "наружная"
+        if second:
+            fields["дюймы"] = {"15":"1/2", "20":"3/4", "25":"1", "32":"1 1/4",
+                                "40":"1 1/2", "50":"2"}.get(second, second)
+    elif second:
+        fields["отвод"] = second
+    return fields
+
+
 def family_options(name, cards, snapshot):
     """Prefer detailed family matches, retaining broad alternatives for review."""
     from rapidfuzz import fuzz
@@ -149,15 +169,115 @@ def family_options(name, cards, snapshot):
         return []
     pattern = re.compile(rule["target"])
     left = _family_attributes(name)
+    ppr = rule.get("origin") == "catalog_18" and name.casefold().startswith("ppr ")
+    threaded = rule["type_id"] in {"T0046", "T0285"}
+    if ppr:
+        left.update(_ppr_dimensions(name, threaded))
     options = []
     for card in cards:
         target = card["name"].casefold().replace("ё", "е")
         if card.get("service") or not pattern.search(target):
             continue
         right = _family_attributes(target)
+        if ppr:
+            right.update(_ppr_dimensions(target, threaded))
+        if rule["type_id"] == "T0001":
+            for values, text in ((left, name.casefold()), (right, target)):
+                for key, regex in (("ток", r"\b(\d{1,4})\s*[аa]\b"),
+                                   ("полюса", r"\b([1-4])\s*[рpпф]\b")):
+                    match = re.search(regex, text)
+                    if match:
+                        values[key] = match[1]
+        if rule["type_id"] == "T1582":
+            for values, text in ((left, name.casefold()), (right, target)):
+                match = re.search(r"\b(прям|углов)", text)
+                if match:
+                    values["форма"] = match[1]
         shared = left.keys() & right.keys()
         reasons = [rule["definition"]]
         score = 40 + .3 * fuzz.token_set_ratio(name.casefold(), target)
+        if rule["type_id"] == "T0742":
+            if "нитка" in name.casefold() and "веревоч" in target:
+                score += 24
+            if "сетк" in name.casefold() and "сетк" in target:
+                score += 15
+        if rule["type_id"] == "T0351":
+            thickness = re.search(r"\bт\.(\d)(?:[,.](\d))?\b", name, re.I)
+            if thickness and re.search(rf"\b{thickness[1]}{thickness[2] or '0'}\s*[*хx]", target):
+                score += 24
+                reasons.append("Совпадает толщина плиты")
+        if rule["type_id"] == "T0050" and "ппр" in target:
+            score += 18
+        if rule["type_id"] == "T0194":
+            for word in ("совков", "снег"):
+                if word in name.casefold() and word in target:
+                    score += 20
+        if rule["type_id"] == "T1587":
+            if re.search("мост|обвод", target):
+                score += 25
+            elif "фланц" in target or "рез." in target:
+                score -= 18
+        if rule["type_id"] == "T0343":
+            lengths = [re.search(r"(\d{2,3})\s*мм", s, re.I) for s in (name, target)]
+            if all(lengths):
+                mm, other = [int(m[1]) for m in lengths]
+                score -= min(30, abs(mm - other) / 4)
+                reasons.append(f"Длина {mm} → {other} мм")
+        if rule["type_id"] == "T0065" and re.search(r"\d\s*шт", name, re.I):
+            if re.search("пачк|упак", card.get("unit") or "", re.I):
+                score += 20
+                reasons.append("Сверить число дюбелей в упаковке")
+        if rule["type_id"] == "T0964":
+            dn = re.search(r"[øо0](\d+)", name, re.I)
+            inch = re.search(r'(\d+(?:/\d+)?)"', target)
+            if dn and inch:
+                nominal = {"1/2":15, "3/4":20, "1":25, "2":50}.get(inch[1])
+                if nominal:
+                    score -= min(35, abs(int(dn[1]) - nominal) * 1.5)
+                    reasons.append(f"Условный проход {dn[1]} → {nominal}")
+        if rule["type_id"] in {"T0007", "T0130"}:
+            article = re.match(r"^(\d{3}-\d{4}-\d{3}|\d{5,})\b", name)
+            if article and target.split()[0] == article[1]:
+                score += 30
+                reasons.append("Совпадает артикул")
+        if rule["type_id"] == "T0978":
+            size = re.search(r"\bр\.?\s*(\d{2})\b", name, re.I)
+            other = re.search(r"\b(?:размер|р\.?)\s*(\d{2})\b", target)
+            if size and other:
+                delta = abs(int(size[1]) - int(other[1]))
+                score += 20 if not delta else -5 * delta
+                reasons.append(f"Размер обуви {size[1]} → {other[1]}" if delta else "Совпадает размер обуви")
+        if rule["type_id"] == "T0962":
+            grit = re.search(r"\((\d{2,3})\)", name)
+            if grit and re.search(rf"\b[pр]{grit[1]}\b", target):
+                score += 10
+                reasons.append("Совпадает зернистость")
+        if rule["type_id"] == "T0011":
+            voltage = re.search(r"(\d{2,3})\s*[вv]\s*-\s*(\d{2,3})\s*[вv]", name, re.I)
+            nominal = re.search(r"(\d{2,3})\s*[вv]\b", target)
+            if voltage and nominal and int(voltage[1]) <= int(nominal[1]) <= int(voltage[2]):
+                score += 22
+                reasons.append("Напряжение в указанном диапазоне")
+        if ppr and "дюймы" in shared:
+            from fractions import Fraction
+            try:
+                sizes = [sum(Fraction(part) for part in side["дюймы"].split()) for side in (left, right)]
+            except (ZeroDivisionError, ValueError):
+                reasons.append("Проверить запись дюймового размера")
+            else:
+                score -= min(12, 10 * float(abs(sizes[0] - sizes[1])))
+        if ppr and "резьба" in shared and left["резьба"] != right["резьба"]:
+            score -= 32
+        if rule["type_id"] == "T0001":
+            if re.search(r"силов|болтов", name, re.I) and "силов" in target:
+                score += 22
+                reasons.append("Силовое исполнение")
+            if "ток" in shared and left["ток"] != right["ток"]:
+                a, b = sorted((int(left["ток"]), int(right["ток"])))
+                score -= 15 * (1 - a / max(1, b))
+        if rule["type_id"] == "T0014" and "гильза" in target:
+            score -= 20
+            reasons.append("Гильза вместо клеммника")
         for field in sorted(shared):
             if left[field] == right[field]:
                 score += 9

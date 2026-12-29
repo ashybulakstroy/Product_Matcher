@@ -108,7 +108,9 @@ def dimensional_distance(source, target):
     """Compare only like dimensions within a specific product family."""
     s, t = source.casefold(), target.casefold()
     if all('сверло' in text and 'по металлу' in text for text in (s,t)):
-        diameter = re.search(r'по металлу\s+(?:кобальтовое\s+)?ø?\s*(\d+(?:[.,]\d+)?)\s*(?:мм|\(шт)', s)
+        diameter = re.search(r'ø\s*(\d+(?:[.,]\d+)?)(?=\s*(?:мм|\(|$))', s)
+        if not diameter:
+            diameter = re.search(r'по металлу\s+(?:кобальтовое\s+)?(\d+(?:[.,]\d+)?)\s*(?:мм|\(шт)', s)
         size = re.search(r'(?<![\d.])(\d+(?:[.,]\d+)?)\s*[хx×*]\s*\d+\.?\d*\s*мм', t)
         if diameter and size:
             return abs(float(diameter[1].replace(',', '.')) - float(size[1].replace(',', '.')))

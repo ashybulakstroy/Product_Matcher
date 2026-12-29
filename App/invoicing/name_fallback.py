@@ -282,6 +282,9 @@ def suggestions(query, index, *, force=False, eligible=None, analog_only=False, 
             return exact
         snapshot = knowledge.version()
         preferred = [c for c in knowledge.family_options(query, cards, snapshot) if not eligible or eligible(c)]
+        family = knowledge.reviewed_family(query, snapshot)
+        if not force and family and family.get("require_target"):
+            return preferred
         ranked = [c for c in knowledge.analogs(query, cards, snapshot) if not eligible or eligible(c)]
         if not ranked:
             ranked = knowledge.category_analogs(query, index, snapshot, eligible)

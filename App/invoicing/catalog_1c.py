@@ -515,6 +515,11 @@ def _suggest(query, signature, invoice_signature, ai_signature, article=None, da
     from .product_terms import lookup_name, context_pattern
     query = lookup_name(query)
     pattern = context_pattern(query)
+    if knowledge_version and index.get('stock_source') == 'json':
+        from .product_knowledge import reviewed_family
+        rule = reviewed_family(query, knowledge_version)
+        if rule and rule.get("require_target"):
+            pattern = re.compile(rule["target"], re.I)
     def available(items):
         return [item for item in items if sufficient_stock(catalog_item(item.get('id')) or {}, required_quantity)]
 
