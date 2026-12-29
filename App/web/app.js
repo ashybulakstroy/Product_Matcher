@@ -21,12 +21,12 @@ $('copy-job-id').addEventListener('click',async()=>{
   const id=state.job;
   if(!id)return;
   try{
-    await navigator.clipboard.writeText(id);
+    await navigator.clipboard.writeText($('job-copy-text').textContent);
     toast('ID задания скопирован');
   }catch{
     if(state.job!==id)return;
     const selection=window.getSelection();
-    selection.selectAllChildren($('processing-id'));
+    selection.selectAllChildren($('job-copy-text'));
     let copied=false;
     try{copied=document.execCommand('copy');}catch{}
     if(copied)selection.removeAllRanges();
@@ -37,10 +37,36 @@ function toast(message){$('toast').textContent=message;$('toast').hidden=false;c
 function setPill(text, kind){$('result-state').textContent=text;$('result-state').className='pill '+kind;}
 function setProgress(value){const progress=Math.max(0,Math.min(100,value));$('progress-fill').style.width=progress+'%';$('progress-label').textContent=progress+'%';document.querySelector('[role=progressbar]').setAttribute('aria-valuenow',progress);}
 function resetWebProgress(){
+  geometryStage=null;
   state.lastEventId=0;
   $('progress-history').replaceChildren(node('li','empty','Этапы появятся после загрузки фотографии.'));
   $('progress-preview').removeAttribute('src');$('progress-preview-wrap').hidden=true;
   $('progress-preview-wrap').className='web-progress-preview';delete $('progress-preview-wrap').dataset.effect;
+}
+// Older servers kept the geometry timer running until the OCR draft was ready.
+let geometryStage=null;
+function showProgressEvent(event){
+  if(event.type==='message' && event.title==='Подготовка OCR и чтение ячеек' && geometryStage && !geometryStage.split){
+    const ms=(event.at-geometryStage.at)*1000;
+    if(!Number.isFinite(ms)||ms<0)return;
+    geometryStage.split=true;
+    geometryStage.ms=ms;
+    renderWebProgress({...geometryStage,status:'done',elapsed_ms:ms});
+    renderWebProgress({...geometryStage,stage:'ocr',stage_id:'legacy-ocr',effect:'scan',label:'Распознавание и проверка чека'});
+    return;
+  }
+  if(event.type!=='stage')return;
+  if(event.stage==='geometry'){
+    if(event.status==='running')geometryStage={...event};
+    else{
+      if(geometryStage?.split && geometryStage.stage_id===event.stage_id){
+        event={...event,stage:'ocr',stage_id:'legacy-ocr',label:'Распознавание и проверка чека',
+          elapsed_ms:Math.max(0,event.elapsed_ms-geometryStage.ms)};
+      }
+      geometryStage=null;
+    }
+  }
+  renderWebProgress(event);
 }
 function renderWebProgress(event){
   const history=$('progress-history');history.querySelector('.empty')?.remove();
@@ -49,7 +75,8 @@ function renderWebProgress(event){
   if(!item){item=node('li');item.dataset.stageId=key;item.append(node('span','mark','…'),node('span','label',event.label||event.stage),node('small'));history.append(item);}
   item.className=event.status||'running';item.querySelector('.mark').textContent=event.status==='done'?'✓':event.status==='error'?'!':'…';
   item.querySelector('.label').textContent=event.detail||event.label||event.stage;
-  item.querySelector('small').textContent=event.elapsed_ms==null?'':`${Number(event.elapsed_ms).toFixed(0)} мс`;
+  const ms=event.elapsed_ms;
+  item.querySelector('small').textContent=ms==null?'':`${Number(ms).toFixed(ms>0&&ms<1?2:0)} мс`;
   if(!VisualSync.presenting)item.scrollIntoView({block:'nearest'});
   const preview=$('progress-preview-wrap');
   if(event.status==='running'){preview.classList.add('running');preview.dataset.effect=event.effect||'';$('progress-preview-label').textContent=event.label||'';}
@@ -66,6 +93,8 @@ function setPhase(phase, title){
   // VISUAL_SYNC_V2: no artificial flying dots during non-OCR stages.
   $('process-title').textContent=title;
   const subtitles={input:'Сохраняем оригинал и учитываем ориентацию',geometry:'Контур → crop → выпрямленная таблица',ocr:'Распознавание выполняется на вашем компьютере',layout:'Визуализируем рамки и отделяем НДС',matching:'Названия сверяются с локальными справочниками',queued:'Можно загрузить следующее фото; оно встанет в очередь'};
+  subtitles.header_wait='Читаем номер заказа и дату';
+  subtitles.assemble='Сохраняем проверенные строки и итог';
   $('process-subtitle').textContent=subtitles[phase]||'Обработка фотографии';
   document.querySelectorAll('[data-step]').forEach(step=>{step.classList.toggle('active',step.dataset.step===phase);step.classList.toggle('complete',state.completed.has(step.dataset.step));});
   document.querySelectorAll('.image-card').forEach(card=>card.classList.remove('active-operation'));
@@ -859,7 +888,8 @@ function showGridProfile(result){
     add('Сетка · внутренний расчёт',result.geometry?.timings_ms?.internal_total);
     add('До предварительного результата',result.e4_early_comparison?.first_elapsed_ms);
   }
-  add('Чтение шапки параллельно со справочником',result.header_ms);
+  add('Чтение шапки · всего, включая параллельную работу',result.header_ms);
+  if(result.header_wait_ms>0)add('Ожидание шапки после сопоставления',result.header_wait_ms);
   add('Сопоставление со справочником Торгсофт',result.matching_ms);
   add('До сохранения электронного чека',result.elapsed_ms);
   watchTraining(result.job_id);
@@ -869,8 +899,8 @@ function consume(event){
   if(event.id)state.lastEventId=event.id;
   window.ReceiptUploadGate?.onPipeline(event);
   if(event.progress!==undefined)setProgress(event.progress);
-  if(event.type==='stage'){renderWebProgress(event);}
-  else if(event.type==='phase'){setPhase(event.phase==='layout'&&event.progress<50?'geometry':event.phase,event.title);window.OcrActivity?.phase(event.phase,event.title);}
+  showProgressEvent(event);
+  if(event.type==='phase'){setPhase(event.phase==='layout'&&event.progress<50?'geometry':event.phase,event.title);window.OcrActivity?.phase(event.phase,event.title);}
   else if(event.type==='artifact'){addArtifact(event.artifact);updateProgressPreview(event.artifact);}
   else if(event.type==='contour'){const asset=state.assets.get(event.target);if(asset){asset.contour=event.polygon;drawAsset(asset);}}
   else if(event.type==='region'){const asset=state.assets.get(event.target);if(asset){asset.region=event.box;drawAsset(asset);}}
@@ -1017,7 +1047,22 @@ async function loadJob(id,token){
   try{
     const response=await fetch(`/api/jobs/${id}`);if(!response.ok)return;const job=await response.json();if(token!==state.token)return;
     setProcessingId(id);window.ReceiptUploadGate?.restored(job);$('drop-zone').hidden=true;$('empty-result').hidden=true;
-    job.artifacts.filter(a=>a.key!=='rectified').forEach(artifact=>{addArtifact(artifact);updateProgressPreview(artifact);});for(const event of job.events||[])if(event.type==='stage'){state.lastEventId=Math.max(state.lastEventId,event.id||0);renderWebProgress(event);}setProgress(job.progress);
+    job.artifacts.filter(a=>a.key!=='rectified').forEach(artifact=>{addArtifact(artifact);updateProgressPreview(artifact);});
+    for(const event of job.events||[]){
+      if(event.type==='stage')state.lastEventId=Math.max(state.lastEventId,event.id||0);
+      // Older jobs timed header waiting and final assembly together with search.
+      // Only the matching duration is known separately for those records.
+      if(event.type==='stage' && event.stage==='matching' && event.status==='done'
+          && job.result?.header_wait_ms==null && Number.isFinite(job.result?.matching_ms)
+          && event.elapsed_ms>job.result.matching_ms){
+        showProgressEvent({...event,elapsed_ms:job.result.matching_ms});
+        showProgressEvent({...event,stage:'assemble',stage_id:'legacy-finish',
+          label:'Ожидание шапки и завершение чека',elapsed_ms:event.elapsed_ms-job.result.matching_ms});
+        continue;
+      }
+      showProgressEvent(event);
+    }
+    setProgress(job.progress);
     if(job.status==='done'){
       finish(job.result);
 

@@ -127,7 +127,7 @@ def prepare_numeric_input(image, field):
     if field == 'price':
         from ..config import setting
         if setting('OCR_PRICE_CURRENCY_CROP','1') == '1':
-            return exclude_price_currency(cropped,roi)
+            return exclude_price_currency(cropped,roi,rim_safe=True)
     return cropped,roi
 
 

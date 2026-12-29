@@ -1,5 +1,6 @@
 """Receipt workspace: native Grid Maker rows with catalogue decisions alongside OCR."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import logging
 import re
 import threading
 import struct
@@ -8,10 +9,21 @@ from time import perf_counter
 import cv2
 import numpy as np
 from rapidfuzz import process, fuzz
-from .ocr.ocr_catalog_eval import ROOT, PASS_SIMILARITY, CatalogMatcher, load_catalog, review_reason
+from .ocr.ocr_catalog_eval import ROOT, PASS_SIMILARITY, CatalogMatcher, load_catalog, normalize_name, review_reason
 from .ocr.manual_mappings import ManualMappings
+from .ocr.vat_marker_strict_v1 import vat_marker
 from .ocr.receipt_editing import initialize_row, save_receipt, update_receipt
 from .config import setting
+
+
+def _prepare_search(entries):
+    global _worker_catalog
+    _worker_catalog = CatalogMatcher(entries, knowledge=False)
+
+
+def _search_name(text):
+    # Return the internal result including the 15 indices for this catalog snapshot.
+    return _worker_catalog._automatic_match(text)
 
 
 class ReceiptPipeline:
@@ -26,6 +38,7 @@ class ReceiptPipeline:
         self.ocr_lock = threading.Lock()
         self.catalog_lock = threading.RLock()
         self.catalog_index = {}
+        self.search_pool = None
 
     def ensure_catalog(self):
         directory = ROOT / "data/reference/torgsoft_ref"
@@ -36,6 +49,22 @@ class ReceiptPipeline:
                 self.matcher, self.catalog_count = CatalogMatcher(entries, knowledge=self.knowledge), len(entries)
                 self.catalog_index = {entry["normalized"]:entry for entry in entries}
                 self.catalog_signature = signature
+                if self.search_pool is not None:
+                    self.search_pool.shutdown(wait=False, cancel_futures=True)
+                    self.search_pool = None
+                    self._start_search()
+
+    def _start_search(self):
+        # The worker receives the same catalog snapshot, never the OCR images
+        # or manual mappings. Build it once, outside the upload path.
+        try:
+            self.search_pool = ProcessPoolExecutor(max_workers=1)
+            self.search_pool.submit(_prepare_search, self.matcher.entries).result()
+        except Exception:
+            logging.exception('Catalog worker unavailable, using local search')
+            if self.search_pool:
+                self.search_pool.shutdown(wait=False, cancel_futures=True)
+                self.search_pool = None
 
     def catalog_entry(self, key):
         self.ensure_catalog()
@@ -59,7 +88,6 @@ class ReceiptPipeline:
         query = str(query).strip()[:200]
         if len(query) < 2:
             return []
-        from App.ocr.ocr_catalog_eval import normalize_name
         direct = [entry for entry in self.matcher.entries if any(query.casefold() == source["article"].casefold() for source in entry["sources"])]
         ranked = [self.matcher.entries[index] for _, _, index in process.extract(normalize_name(query), self.matcher.names, scorer=fuzz.WRatio, limit=8)]
         found = {}
@@ -69,6 +97,9 @@ class ReceiptPipeline:
         return list(found.values())[:8]
 
     def start(self):
+        # Load the OCR pipeline before accepting the first upload.
+        from .pipeline import process
+        self.recognize = process
         from .grid.web_adapter import runtime
         from .ocr import warmup
         from .train.cache import ReceiptCache
@@ -77,32 +108,35 @@ class ReceiptPipeline:
         runtime()
         warmup.start(is_ocr_busy=self.ocr_lock.locked)
         self.ensure_catalog()
+        self._start_search()
         warmup.wait_full()
         self.collector = Collector(self.ocr_lock)
         self.cache = ReceiptCache(self.collector.memory)
         self.collector.thread.start()
 
     def stop(self):
+        if self.search_pool:
+            self.search_pool.shutdown(wait=True, cancel_futures=True)
         self.headers.shutdown(wait=True)
         if self.collector:
             self.collector.stop.set()
             self.collector.thread.join(3)
 
     @staticmethod
-    def read_header(job, bounds, cached):
+    def read_header(job, bounds, cached, image=None):
         if cached is not None:
             return cached,0
         if bounds is None or setting('READ_HEADER','1')!='1':
             return '',0
         t=perf_counter()
         from .header import header_text
-        image=cv2.imread(str(job.directory/'original.png'))
+        if image is None:
+            image=cv2.imread(str(job.directory/'original.png'))
         header=header_text(image,bounds)
 
         return header,round((perf_counter()-t)*1000,2)
 
     def process(self, job):
-        from .pipeline import process as recognize
         if self.collector is None:
             self.start()
         with self.ocr_lock:
@@ -114,14 +148,38 @@ class ReceiptPipeline:
                 phase=update.get('phase')
                 if phase and phase!=getattr(job,'last_ocr_phase',None):
                     job.last_ocr_phase=phase
+                    if phase == 'Подготовка OCR и чтение ячеек':
+                        job.phase('ocr', 35, 'Распознавание и проверка чека')
                     job.publish('message',title=phase)
             def capture_grid(*source):
                 job.table_source = source
             progress.capture_grid = capture_grid
+            header_future = None
+            def start_header(image, bounds):
+                nonlocal header_future
+                header_future = self.headers.submit(self.read_header, job, bounds, None, image)
+            progress.start_header = start_header
             progress.name_crops = {}
-            receipt = self.cache.run(recognize, (job.directory/'upload.bin').read_bytes(),
-                                     progress, job.id, fresh=getattr(job, 'fresh', False))
-            job.check_cancelled()
+            # OCR publishes names under the live receipt lock. Queue immutable
+            # strings only; diameter correction and row classification come later.
+            with self.catalog_lock:
+                initial_matcher, search = self.matcher, self.search_pool
+            pending = {}
+            def on_name(text):
+                if search and text.strip() and text not in pending and not vat_marker(text):
+                    try:
+                        pending[text] = search.submit(_search_name, text)
+                    except RuntimeError:
+                        logging.exception('Catalog worker stopped, using local search')
+            progress.on_name = on_name
+            try:
+                receipt = self.cache.run(self.recognize, (job.directory/'upload.bin').read_bytes(),
+                                         progress, job.id, fresh=getattr(job, 'fresh', False))
+                job.check_cancelled()
+            except Exception:
+                for future in pending.values():
+                    future.cancel()
+                raise
             receipt.pop('rectified', None)
             for key, title in [('original','Исходный чек')]:
                 receipt.pop(key, None)
@@ -150,14 +208,23 @@ class ReceiptPipeline:
                         asset['cells']=[dict(row=r['row_id'],role=k,kind=r['kind'],box=grid[r['row_id'],i].tolist())
                             for r in rows if r['row_id']<len(grid)
                             for k,i in receipt['geometry']['columns'].items() if i<grid.shape[1]]
-            header_future=self.headers.submit(self.read_header,job,bounds,receipt.get('header_text'))
+            if header_future is None:
+                header_future=self.headers.submit(self.read_header,job,bounds,receipt.get('header_text'))
             for asset in job.artifacts:
                 job.publish('artifact',artifact=asset)
             for row in rows:
                 row['stage']='ocr'
+            ready = {text for text, future in pending.items()
+                     if future.done() and not future.cancelled() and future.exception() is None}
             job.publish('draft_rows',rows=rows,pass_similarity=PASS_SIMILARITY)
             job.phase('matching',80,'Сопоставление со справочником')
             self.ensure_catalog()
+            matcher = self.matcher
+            products = {r['cells']['name']['text'] for r in rows if r['kind']=='product'}
+            for text in list(pending):
+                if matcher is not initial_matcher or text not in products:
+                    pending.pop(text).cancel()
+            receipt['catalog_ready_at_draft'] = len(ready.intersection(pending))
             t=perf_counter()
             from .ocr.catalog_retry import retry_name
             rectified = None
@@ -175,10 +242,17 @@ class ReceiptPipeline:
                 for key in ('matching_applied','catalog_key','article','name_origin','name','name_confirmed','match_review_reason','needs_name_review'):
                     r.pop(key,None)
                 cell=r['cells']['name']
-                match=self.matcher.match(cell['text']) if r['kind']=='product' else dict(
+                if cell['text'] in pending and r['kind']=='product':
+                    try:
+                        # Only reuse the automatic result. match() still applies
+                        # the current manual mappings before any OCR retry.
+                        matcher.cache[normalize_name(cell['text'])] = pending.pop(cell['text']).result()
+                    except Exception:
+                        logging.exception('Early catalog search failed, retrying locally')
+                match=matcher.match(cell['text']) if r['kind']=='product' else dict(
                     status='excluded_'+r['kind'],best=None,top_matches=[])
                 if r['kind']=='product' and not r.get('name_confirmed') and not receipt.get('cache',{}).get('manual'):
-                    match=retry_name(cell,match,self.matcher,PASS_SIMILARITY,lambda: name_crop(r))
+                    match=retry_name(cell,match,matcher,PASS_SIMILARITY,lambda: name_crop(r))
                 best=match['best'] or {}
                 r.update(match=match,similarity=best.get('score'),stage='matched',
                          ocr_name_confidence_pct=round((cell.get('confidence') or 0)*100,2),
@@ -187,11 +261,17 @@ class ReceiptPipeline:
                 initialize_row(r,PASS_SIMILARITY)
             receipt['matching_ms']=round((perf_counter()-t)*1000,2)
             warnings=list(receipt.get("geometry",{}).get("warnings",[]))
+            waiting = not header_future.done()
+            if waiting:
+                job.phase('header_wait', 90, 'Ожидание распознавания шапки чека')
+            wait_start = perf_counter()
             try:
                 header,receipt['header_ms']=header_future.result()
             except Exception as error:
                 header=''
                 warnings.append(f'Не удалось прочитать шапку чека ({type(error).__name__})')
+            receipt['header_wait_ms'] = round((perf_counter()-wait_start)*1000,2) if waiting else 0
+            job.phase('assemble', 95, 'Сборка и сохранение чека')
             receipt['header_text']=header
             date=re.search(r"\b\d{2}[./]\d{2}[./]20\d{2}\b",header)
             order=re.search(r"(?:тапсырыс|заказ|№|\bno\b|\bne\b)[^\d\n]{0,15}(\d{6,})",header,re.I)

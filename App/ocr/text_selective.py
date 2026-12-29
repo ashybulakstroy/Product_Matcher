@@ -1,6 +1,7 @@
 """Name-only experimental REC routing. No changes to numeric fields."""
 from App.ocr.performance_deep.live_capture import timed as _deep_timed
 import re
+from hashlib import blake2b
 from time import perf_counter
 import cv2
 import numpy as np
@@ -113,6 +114,31 @@ def join(parts):
     return ' '.join(out)
 
 
+def fragment_key(image):
+    """Identify the actual recognizer input, including trimming and preprocessing."""
+    return (str(image.shape) + image.dtype.str +
+            blake2b(np.ascontiguousarray(image), digest_size=16).hexdigest())
+
+
+def _quoted_brand(primary, english):
+    """Use the Latin reading only inside a single mixed-script quoted word."""
+    source = primary['text']
+    if '"' not in source or min(primary['confidence'], english['confidence']) < .80:
+        return None
+    original = re.fullmatch(r'([^"]*)"([A-Za-zА-Яа-яЁё]{3,})(?:"([^"]*)|$)', source.strip())
+    latin = re.fullmatch(r'[^"]*"([A-Za-z]{3,})"[^"]*', english['text'].strip())
+    if not original or not latin:
+        return None
+    prefix, word, suffix = original.groups('')
+    brand = latin[1]
+    if (not re.search(r'[А-Яа-яЁё]{2}', prefix) or not re.search('[A-Za-z]', word)
+            or not re.search('[А-Яа-яЁё]', word) or len(word) != len(brand)
+            or re.findall(r'\d+', source) != re.findall(r'\d+', english['text'])):
+        return None
+    return dict(text=f'{prefix}"{brand}"{suffix}', route='quoted_brand', model_id='mixed',
+                confidence=min(primary['confidence'], english['confidence']))
+
+
 def _with_wrap_check(bands, read):
     # Look ahead only in this cell and reuse the primary result on the next line.
     pending = None
@@ -124,7 +150,11 @@ def _with_wrap_check(bands, read):
         if (i+1 < len(bands) and first['confidence'] >= .90
                 and len(text)>=3 and text.endswith('-') and text[-3:-1].isalpha()
                 and not re.search(r'd[ОоOo](?!w)',text)
-                and not suspect(text[:-1],first['confidence'])):
+                # A mixed-script brand earlier on the line need not invalidate
+                # a confident Cyrillic word split across two lines.
+                and (not suspect(text[:-1],first['confidence']) or
+                     (first['confidence'] >= .93 and
+                      re.search(r'(?:^|\s)[А-Яа-яЁё]{2,}-$', text)))):
             pending = read(*bands[i+1])
             following = pending[2]
             tail = following['text'].lstrip()
@@ -170,6 +200,9 @@ def read_name_v1(image,row_id,column_id,offset,*,primary,secondary,last_model,lo
                     if cand['text'].strip() and (not chosen['text'].strip() or (not suspect(cand['text'],cand['confidence']) and suspect(chosen['text'],chosen['confidence'])) or (suspect(cand['text'],cand['confidence'])==suspect(chosen['text'],chosen['confidence']) and cand['confidence']>chosen['confidence']+.03)):
                         chosen=cand
                     if not suspect(chosen['text'],chosen['confidence']):break
+            for c in candidates:
+                if c['route']=='v5_rec_only':
+                    c['fragment_key'] = fragment_key(crop)
             history.append(dict(line=i+1,band=[a,b],trim_x=x,input_hw=list(crop.shape[:2]),candidates=candidates,selected=chosen['route'],word_wrap=wrapped))
             blocks.append(dict(text=chosen['text'],confidence=chosen['confidence'],model_id=chosen['model_id'],bbox=[ox+x,oy+a,ox+x+crop.shape[1],oy+b],cell_id=f'{row_id}-{column_id}',row_id=row_id,column_id=column_id))
     models=list(dict.fromkeys(b['model_id'] for b in blocks if b.get('model_id')))
@@ -206,8 +239,13 @@ def read_name(image,row_id,column_id,offset,*,primary,secondary,last_model,lock,
                 with lock:
                     r=_run_english_rec(crop)
                 en=dict(text=str(r.txts[0]) if r.txts else '',confidence=float(r.scores[0]) if r.txts else 0.,model_id='v5_english_mobile',route='english_rec_only',wall_ms=0)
+                en['fragment_key'] = fragment_key(crop)
                 candidates.append(en)
-                if en['text'].strip() and ((not suspect(en['text'],en['confidence']) and suspect(chosen['text'],chosen['confidence'])) or (suspect(en['text'],en['confidence'])==suspect(chosen['text'],chosen['confidence']) and en['confidence']>chosen['confidence']+.03)):
+                combined = _quoted_brand(first, en)
+                if combined and not suspect(combined['text'], combined['confidence']):
+                    candidates.append(combined)
+                    chosen=combined
+                elif en['text'].strip() and ((not suspect(en['text'],en['confidence']) and suspect(chosen['text'],chosen['confidence'])) or (suspect(en['text'],en['confidence'])==suspect(chosen['text'],chosen['confidence']) and en['confidence']>chosen['confidence']+.03)):
                     chosen=en
             except Exception:
                 pass
@@ -217,6 +255,7 @@ def read_name(image,row_id,column_id,offset,*,primary,secondary,last_model,lock,
                     with lock:
                         r=_text_selective_v5(crop)
                     v5=dict(text=str(r.txts[0]) if r.txts else '',confidence=float(r.scores[0]) if r.txts else 0.,model_id='v5_cyrillic_mobile',route='v5_rec_only',wall_ms=0)
+                    v5['fragment_key'] = fragment_key(crop)
                     candidates.append(v5)
                     if v5['text'].strip() and ((not suspect(v5['text'],v5['confidence']) and suspect(chosen['text'],chosen['confidence'])) or (suspect(v5['text'],v5['confidence'])==suspect(chosen['text'],chosen['confidence']) and v5['confidence']>chosen['confidence']+.03)):
                         chosen=v5

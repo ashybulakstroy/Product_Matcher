@@ -606,21 +606,24 @@ class CatalogMatcher:
 
 
 
-    def _match(self, query, names, rank_by_words=False, letter_three=False):
-
-        number_fn = penalty_numbers if letter_three else numbers
-
-        query_numbers = number_fn(query)
-
-        choices = names
-        if len(names)>1000 and len(query)>=8 and not rank_by_words and not letter_three and os.environ.get("CATALOG_SHORTLIST","1")=="1":
+    def _choices(self, query, names):
+        if len(names)>1000 and len(query)>=8 and os.environ.get("CATALOG_SHORTLIST","1")=="1":
             # Retain catalogue ordering on ties. WRatio and all numeric penalties
             # still use the full name, only the retrieval pass uses plain Indel.
             pool = process.extract(query,names,scorer=fuzz.ratio,limit=256)
-            choices = {i:names[i] for i in sorted(x[2] for x in pool)}
+            return {i:names[i] for i in sorted(x[2] for x in pool)}
+        return names
+
+    def _match(self, query, names, rank_by_words=False, letter_three=False, *, choices=None, pool=None):
+        number_fn = penalty_numbers if letter_three else numbers
+        query_numbers = number_fn(query)
+        if choices is None:
+            choices = self._choices(query, names)
         extracted = list(process.extract(query, choices, scorer=fuzz.WRatio,
 
                                          limit=50 if rank_by_words else 15))
+        if pool is not None:
+            pool.extend(index for _, _, index in extracted)
 
         if rank_by_words:
 
@@ -750,10 +753,20 @@ class CatalogMatcher:
 
     def match(self, raw_text):
 
-        automatic = self._automatic_match(raw_text)
+        automatic = self._automatic_match(raw_text).copy()
+        automatic.pop('_pool', None)
 
         return self.knowledge.resolve(raw_text, self.catalog_index, automatic) if self.knowledge else automatic
 
+    def retry_choices(self, original):
+        indices = self.cache.get(normalize_name(original), {}).get('_pool', ())
+        return {i: self.names[i] for i in sorted(indices)}
+
+    def match_saved(self, query, choices):
+        """Score one normalized alternative without retrieval or global caching."""
+        if not choices:
+            return None
+        return self._match(query, self.names, choices=choices)
 
 
     def _automatic_match(self, raw_text):
@@ -768,13 +781,15 @@ class CatalogMatcher:
 
             return dict(status="unreadable", best=None, top_matches=[])
 
-        result = self._match(query, self.names)
+        choices = self._choices(query, self.names)
+        pool = []
+        result = self._match(query, self.names, choices=choices, pool=pool)
 
         tolerant_query = comparison_key(raw_text)
 
         if result["best"]["score"] < PASS_SIMILARITY:
 
-            result = self._match(query, self.names, rank_by_words=True, letter_three=True)
+            result = self._match(query, self.names, rank_by_words=True, letter_three=True, choices=choices)
 
             tolerant = self._comparison_match(tolerant_query)
 
@@ -814,6 +829,8 @@ class CatalogMatcher:
 
                         result = containment
 
+        # Retain only the indices already selected by the initial WRatio pass.
+        result['_pool'] = tuple(pool)
         self.cache[query] = result
 
         return result

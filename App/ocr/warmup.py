@@ -87,11 +87,12 @@ def _warm_tiny(lane, sample, model_id='v6_tiny_cyrillic_optional'):
             ocr_engine._models[key](sample, use_det=False, use_cls=False)
 
 
-def _warm_v5(lane, sample, *, detector=False):
+def _warm_v5(lane, sample, *, detector=False, english=False):
     from . import engine as ocr_engine
     with ocr_engine.inference_lane(lane):
         with ocr_engine._lock:
-            worker = ocr_engine.footer_engine() if detector else ocr_engine.engine()
+            worker = (ocr_engine.english_engine() if english else
+                      ocr_engine.footer_engine() if detector else ocr_engine.engine())
             worker(sample, use_det=detector, use_cls=False)
 
 
@@ -134,6 +135,17 @@ def _worker(is_ocr_busy=None):
     try:
         if setting('OCR_WARMUP_SECONDARY', '1') == '1':
             amount = _synthetic('41250')
+            for lane in ('table_names', 'extra_names'):
+                if lane == 'extra_names' and (setting('OCR_SPLIT_ROWS','1') != '1' or
+                                              setting('OCR_TABLE_PARALLEL','1') != '1'):
+                    continue
+                for english in (True, False):
+                    if is_ocr_busy is not None:
+                        while is_ocr_busy():
+                            sleep(0.05)
+                    language = 'EN' if english else 'Cyrillic'
+                    _track(f'PP-OCRv5 {language} / {lane}',
+                           lambda lane=lane, english=english: _warm_v5(lane, name_sample, english=english))
             for label, lane, det in (
                     ('PP-OCRv5 Cyrillic Mobile / итог REC', 'footer', False),
                     ('PP-OCRv5 / итог DET+REC', 'footer', True),

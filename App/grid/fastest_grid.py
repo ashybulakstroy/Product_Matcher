@@ -290,14 +290,14 @@ def _tilted_short(im, bounds, angles):
 
 def _short_grid(im, box, segmenter, reason):
     """Use the existing detector box for compact grids before invoking PicoDet."""
-    if segmenter is None or reason not in ("no_rails","broken_rows","shape_or_edge"):
+    if segmenter is None or reason not in ("no_rails","broken_rows","shape_or_edge","vertical_profile"):
         return
     x,y,u,v = box
     width = u-x
     if width < 180 or not .22*width < v-y < .46*width:
         return
     h,w = im.shape[:2]
-    pad = int((.065 if reason=="shape_or_edge" else .075)*width)
+    pad = int((.065 if reason in ("shape_or_edge", "vertical_profile") else .075)*width)
     roi = [max(0,int(x-pad)),max(0,int(y-pad)),min(w,int(u+pad)),min(h,int(v+pad))]
     edges = [side for side,limit in (("left",x),("right",w-u)) if limit<=4]
     touching = [side for side,edge in (("left",roi[0]==0),("right",roi[2]==w)) if edge]
@@ -405,13 +405,15 @@ def improved(im, box, *, prefetch=None, segmenter=None, template_lookup=None):
             result = repair(im, e, fragmented, top_limit=top_limit)
         if result:
             return result, "wrapped_product" if "wrapped_product" in result["timings_ms"] else "repair"
-        short = _short_grid(im,e,segmenter,audit["decision"])
-        if short:
-            return short, "short_unet"
         if angles and audit["decision"] == "vertical_profile" and e[3]-e[1] < w:
             start = time.perf_counter()
             result = _tilted_short(im,e,angles)
             if result:
                 result["timings_ms"]["deskew_repair"] = pipeline.elapsed(start)
                 return result, "tilted_geometry"
+        # Only after geometric repairs fail, validate the compact ROI with
+        # U-Net before paying for a second full-frame table detector.
+        short = _short_grid(im,e,segmenter,audit["decision"])
+        if short:
+            return short, "short_unet"
     return result, audit["decision"]

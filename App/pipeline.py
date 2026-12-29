@@ -367,6 +367,9 @@ def _process_route_body(data, profile, job_dir, rectify):
     from .grid.web_adapter import build
     image, rect, overlay, geometry = build(image, rectify)
     training_mesh = geometry.pop('_training_mesh', None)
+    start_header = getattr(profile.publish, 'start_header', None)
+    if start_header is not None and training_mesh is not None:
+        start_header(image, training_mesh[0][0])
     capture = getattr(profile.publish, 'capture_grid', None)
     if capture is not None and training_mesh is not None:
         mapping = rect.info.get('cell_mesh', rect)
@@ -473,6 +476,7 @@ def _process_route_body(data, profile, job_dir, rectify):
     original_png = file_pool.submit(prepare_files)
     try:
         parallel_footer = None
+        deferred_total = []
         if ocr_mode == 'cell':
             profile.phase('Поячеечный OCR: итог, названия и цифры параллельно'
                           if setting('OCR_TABLE_PARALLEL', '1') == '1'
@@ -480,7 +484,8 @@ def _process_route_body(data, profile, job_dir, rectify):
             def read_footer_and_candidates():
                 footer_start = time.perf_counter()
                 bottom = table_source_bottom(rect,xs,ys)
-                footer_result = read_boxed_total(image, rect.info.get('amount_polygon'), bottom)
+                footer_result = read_boxed_total(image, rect.info.get('amount_polygon'), bottom,
+                                                 deferred=deferred_total)
                 if footer_result is None:
                     footer_result = read_printed_footer(image, bottom, footer_guide=footer_focus_guide)
                 if footer_result.get('total') is not None:
@@ -650,8 +655,7 @@ def _process_route_body(data, profile, job_dir, rectify):
         y_bottom = max(y_bottom, recovered_tax_bottom)
     if parallel_footer and parallel_footer.get('boxed'):
         # Confirm an independent OCR observation against the complete line sum.
-        if (any(row['line_total'] is None for row in rows) or
-                sum(Decimal(row['line_total']) for row in rows) != Decimal(parallel_footer['total'])):
+        if not _confirm_boxed_total(parallel_footer, rows, deferred_total):
             parallel_footer = None
     if parallel_footer is None or parallel_footer['y_bottom'] != y_bottom:
         footer_result = read_printed_footer(image, y_bottom, rows, footer_guide=footer_focus_guide)
@@ -746,7 +750,6 @@ def _process_route_body(data, profile, job_dir, rectify):
                 'message':f'Цены подтверждены арифметикой, ячеек — {len(thermal_keys)}.'})
         else:
             thermal_keys.clear()
-    profile.phase('E5: проверка проблемных цифр Tesseract')
     fractional_price_keys = []
     for row in rows:
         cell = row.get('cells', {}).get('price', {})
@@ -760,15 +763,42 @@ def _process_route_body(data, profile, job_dir, rectify):
                           'ожидается целое число, выполняется повторное распознавание.'})
     if fractional_price_keys:
         geometry['fractional_price_check'] = {'rows':[key[0] for key in fractional_price_keys]}
+    # Read only problematic numeric cells first. E4 reuses these exact observations.
+    first_v5 = (parallel_footer or {}).get('numeric_candidates')
+    confirmed_v5 = set()
+    if e4_enabled:
+        targets = [(r['row_id'], field) for r in rows for field in ('quantity','price','printed_total')
+                   if (r['row_id'], field) in crop_map and (r['row_id'], field) not in thermal_keys
+                   and not r['cells'][field].get('user_verified')
+                   and parse_number(r['cells'][field].get('text')) is None][:3]
+        if targets or fractional_price_keys:
+            profile.phase('V5: проверка проблемных цифр')
+            if first_v5 is None:
+                first_v5 = collect_v5_candidates({k:crop_map[k] for k in targets + fractional_price_keys})
+            confirmed_v5 = _confirmed_v5(rows, first_v5, targets + fractional_price_keys,
+                                         total, footer_attempts, vat_rate)
+            geometry['v5_first'] = dict(checked=targets + fractional_price_keys,
+                                        confirmed=sorted(confirmed_v5))
+    def numeric_candidates(crops):
+        if not first_v5:
+            return collect_v5_candidates(crops)
+        fresh = collect_v5_candidates({k:v for k,v in crops.items() if k not in first_v5['attempted']})
+        fresh['attempted'].update(first_v5['attempted'].intersection(crops))
+        for group in ('observations', 'errors'):
+            fresh[group].extend(o for o in first_v5[group] if (o['row_id'],o['field']) in crops)
+        return fresh
+
+    profile.phase('E5: проверка проблемных цифр Tesseract')
     try:
         fractional_e5 = (recover_with_tesseract(
             rows, crop_map, {}, accept_invalid=False, force_keys=fractional_price_keys,
+            exclude_keys=confirmed_v5,
             integer_price_keys=fractional_price_keys, max_cells=len(fractional_price_keys))
             if fractional_price_keys else {'status':'not_needed','details':[],'candidates':[]})
         # E5_TESSERACT_SEQUENTIAL_V1: independently observed total, not computed total.
         e5_result = recover_with_tesseract(rows, crop_map, geometry['ocr_recovery'],
             printed_total=total, footer_attempts=footer_attempts, vat_rate=vat_rate,
-            exclude_keys=thermal_keys.union(fractional_price_keys))
+            exclude_keys=thermal_keys.union(fractional_price_keys, confirmed_v5))
         e5_result['details'] = fractional_e5['details'] + e5_result['details']
         e5_result['candidates'] = fractional_e5['candidates'] + e5_result['candidates']
         if fractional_e5['status'] in ('error', 'unavailable'):
@@ -875,9 +905,9 @@ def _process_route_body(data, profile, job_dir, rectify):
                     suspicious = prioritize_suspects(rows, crop_map,
                         limit=positive_int('OCR_E4_TARGETED_MAX_PROBES',4))
                     early_scan = adaptive_collect(rows, book, crop_map, vat_rate,
-                        collect_v5_candidates, publish_first_matrix,
+                        numeric_candidates, publish_first_matrix,
                         max_nodes=positive_int('OCR_E4_ADAPTIVE_MAX_NODES',2500),
-                        priority_keys=suspicious,
+                        priority_keys=sorted(confirmed_v5) + [k for k in suspicious if k not in confirmed_v5],
                         max_probes=(positive_int('OCR_E4_TARGETED_MAX_PROBES',4)
                                     if setting('OCR_E4_TARGETED_FIRST','1')=='1'
                                     else None))
@@ -905,7 +935,7 @@ def _process_route_body(data, profile, job_dir, rectify):
                 collected = ({'observations':[], 'errors':[], 'attempted':set()}
                              if skip_secondary else (parallel_footer or {}).get('numeric_candidates'))
             if collected is None:
-                collected = collect_v5_candidates(crop_map)
+                collected = numeric_candidates(crop_map)
             # A full independent sweep is a fallback, not the normal path.
             # Stop after E4 found an eligible unique first result; remaining
             # cells are not silently labelled as having been OCR-checked.
@@ -916,7 +946,7 @@ def _process_route_body(data, profile, job_dir, rectify):
                        {key:crop for key,crop in crop_map.items()
                         if key not in collected['attempted']})
             if missing:
-                extra = collect_v5_candidates(missing)
+                extra = numeric_candidates(missing)
                 collected['observations'].extend(extra['observations'])
                 collected['errors'].extend(extra['errors'])
                 collected['attempted'].update(extra['attempted'])
@@ -1059,7 +1089,8 @@ def _process_route_body(data, profile, job_dir, rectify):
             e5_seen.update((d['row_id'],d['column_id']) for d in fast_e5.get('details',[]))
             try:
                 late_e5 = recover_with_tesseract(
-                    rows, crop_map, {}, book=book, exclude_keys=e5_seen,
+                    rows, crop_map, {}, book=book, exclude_keys=e5_seen.union(
+                        confirmed_v5 if numeric_matrix['status']=='unique_math_match' else ()),
                     max_cells=max(0, 3-len(e5_seen)), accept_invalid=False)
             except Exception as exc:
                 _grid_diag.caught(locals(), 'App/pipeline.py:_process_route_body:L1127')
@@ -1341,38 +1372,45 @@ def read_isolated_quantity(crop):
     return None
 
 
-def _reread_boxed_total(crop, line, value):
-    best = dict(line or {})
-    best_conf = float(best.get('confidence') or 0)
-    if best_conf >= .85:
-        return best, []
+def _boxed_variants(crop):
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
     h, w = gray.shape[:2]
-    variants = []
     for scale in (2, 3):
         up = cv2.resize(gray, (max(1, w * scale), max(1, h * scale)), interpolation=cv2.INTER_CUBIC)
-        variants.append((f'gray_x{scale}', up))
+        yield f'gray_x{scale}', up
         blur = cv2.GaussianBlur(up, (3, 3), 0)
         _, otsu = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        variants.append((f'otsu_x{scale}', otsu))
-        variants.append((f'otsu_inv_x{scale}', 255 - otsu))
+        yield f'otsu_x{scale}', otsu
+        yield f'otsu_inv_x{scale}', 255 - otsu
         adapt = cv2.adaptiveThreshold(up, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 9)
-        variants.append((f'adapt_x{scale}', adapt))
+        yield f'adapt_x{scale}', adapt
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 2))
-    up3 = cv2.resize(gray, (max(1, w * 3), max(1, h * 3)), interpolation=cv2.INTER_CUBIC)
-    variants.append(('clahe_x3', clahe.apply(up3)))
+    yield 'clahe_x3', clahe.apply(up)
+
+
+def _reread_boxed_total(crop, line, value, *, deferred=None):
+    best = dict(line or {})
     attempts = []
+    if float(best.get('confidence') or 0) < .85:
+        _check_total_variants(_boxed_variants(crop), best, value, attempts, deferred)
+    return best, attempts
+
+
+def _check_total_variants(variants, best, value, attempts, deferred=None):
+    best_conf = float(best.get('confidence') or 0)
+    consecutive = [best_conf]
     for name, im in variants:
         with rec_scope(['receipt_total'], 'grid_boxed_total_reread'):
             cand = read_line(im)
         if not cand:
+            consecutive.clear()
             continue
         cand_val = number(cand.get('text'))
         cand_conf = float(cand.get('confidence') or 0)
         attempt = {'variant': name, 'text': cand.get('text'), 'confidence': cand_conf,
                    'value': str(cand_val) if cand_val is not None else None}
         if cand_val == value and cand_conf > best_conf:
-            best = {**best, **cand, 'reread': True, 'reread_variant': name}
+            best.update(cand, reread=True, reread_variant=name)
             best_conf = cand_conf
             attempt['accepted'] = True
             attempts.append(attempt)
@@ -1381,10 +1419,35 @@ def _reread_boxed_total(crop, line, value):
         else:
             attempt['accepted'] = False
             attempts.append(attempt)
-    return best, attempts
+        if cand_val != value:
+            consecutive.clear()
+        else:
+            consecutive.append(cand_conf)
+        if deferred is not None and len(consecutive) >= 3 and max(consecutive[-3:]) > .85:
+            # Resume this exact iterator only if the row sum fails verification.
+            deferred.append(variants)
+            break
 
 
-def read_boxed_total(image, polygon, bottom):
+def _confirm_boxed_total(footer, rows, deferred):
+    value = Decimal(footer['total'])
+    matches = (all(row['line_total'] is not None for row in rows)
+               and sum(Decimal(row['line_total']) for row in rows) == value)
+    if deferred:
+        variants = deferred.pop()
+        if not matches:
+            from .ocr.engine import inference_lane
+            with inference_lane('footer'):
+                _check_total_variants(variants, footer['lines'][0], value,
+                                      footer['attempts'][0]['reread_attempts'])
+        else:
+            footer['attempts'][0]['confirmed_by_row_sum'] = True
+    # A higher confidence for the same number cannot resolve a mismatch.
+    # Preserve the independent printed-footer recovery path in that case.
+    return matches
+
+
+def read_boxed_total(image, polygon, bottom, *, deferred=None):
     """Read the printed amount along its curved borders, without text detection."""
     if polygon is None or len(polygon)<4 or len(polygon)%2:
         return None
@@ -1410,7 +1473,7 @@ def read_boxed_total(image, polygon, bottom):
     value = number(line['text'])
     if value is None or value <= 0 or value.as_tuple().exponent < -2:
         return None
-    line, reread_attempts = _reread_boxed_total(crop, line, value)
+    line, reread_attempts = _reread_boxed_total(crop, line, value, deferred=deferred)
     line['bbox'] = [top[0].tolist(),top[-1].tolist(),lower[-1].tolist(),lower[0].tolist()]
     attempt = dict(strategy='grid_boxed_total',total=str(value),lines=[line], reread_attempts=reread_attempts)
     return dict(boxed=True,total=str(value),lines=[line],attempts=[attempt],y_bottom=bottom,
@@ -1597,6 +1660,22 @@ def table_source_bottom(rect, xs, ys):
         return int(max(np.max(cell_polygon(rect, len(ys)-2, k)[34:51, 1])
                        for k in range(len(xs)-1)) + rect.info['source_offset'][1])
     return int(np.max(rect.map_y[last_y, max(0,xs[0]):min(rect.map_y.shape[1],xs[-1])]))
+
+
+def _confirmed_v5(rows, collected, keys, total, attempts, vat_rate):
+    from .ocr.e5_single_pass import math_confirms
+    confirmed = set()
+    for item in collected['observations']:
+        key = item['row_id'], item['field']
+        if key not in keys:
+            continue
+        value = parse_number(item['text'])
+        if value is None or (key[1]=='price' and value != value.to_integral_value()):
+            continue
+        if math_confirms(rows, *key, item['text'], printed_total=total,
+                         footer_attempts=attempts, vat_rate=vat_rate, parse=parse_number):
+            confirmed.add(key)
+    return confirmed
 
 
 def collect_v5_candidates(crops):

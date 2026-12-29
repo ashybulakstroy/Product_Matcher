@@ -8,8 +8,9 @@ _FIELDS = frozenset(('name', 'quantity', 'price', 'printed_total'))
 
 
 class LiveReceipt:
-    def __init__(self, publish, interval=.075):
+    def __init__(self, publish, interval=.075, *, on_name=None):
         self.publish = publish
+        self.on_name = on_name
         self.interval = interval
         self.lock = Lock()
         self.rows = {}
@@ -19,7 +20,7 @@ class LiveReceipt:
 
     def _emit(self, force=False):
         now = monotonic()
-        if not self.dirty or (not force and now - self.last_sent < self.interval):
+        if not self.publish or not self.dirty or (not force and now - self.last_sent < self.interval):
             return
         self.seq += 1
         snapshot = [{'row_id': row_id, 'cells': dict(cells)}
@@ -38,6 +39,8 @@ class LiveReceipt:
                 if row.get(field) != text:
                     row[field] = text
                     self.dirty = True
+                    if field == 'name' and self.on_name:
+                        self.on_name(text)
             self._emit()
 
     def flush(self):
@@ -46,7 +49,8 @@ class LiveReceipt:
 
 
 def activate(publish, enabled=True):
-    session = LiveReceipt(publish) if enabled else None
+    on_name = getattr(publish, 'on_name', None)
+    session = LiveReceipt(publish if enabled else None, on_name=on_name) if enabled or on_name else None
     return session, _CURRENT.set(session)
 
 
