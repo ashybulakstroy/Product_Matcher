@@ -63,6 +63,17 @@ def _attributes(text):
     return tokens, [normalize_name(code) for code in codes]
 
 
+def _fragmented_worse(original, candidate):
+    """Reject an alternate reading that only splits words into short tokens."""
+    before = normalize_name(original).split()
+    after = normalize_name(candidate).split()
+    if not after:
+        return True
+    short = lambda tokens: sum(len(token) <= 2 for token in tokens)
+    return (short(after) >= short(before) + 2
+            and len(re.findall(r'\d+', candidate)) <= len(re.findall(r'\d+', original)))
+
+
 def alternate_lines(cell, image, indices=None):
     from . import engine
     lines = cell.get('text_selective', {}).get('lines', [])
@@ -198,6 +209,7 @@ def retry_name(cell, match, matcher, threshold, crop):
                 suffix = cell['text'].rsplit('Ø', 1)[1]
                 if re.match(r'\d', suffix):
                     text = re.sub(r'(?<!\w)[0OОоo]' + re.escape(suffix) + r'$', lambda _: 'Ø'+suffix, text)
+            models = list(dict.fromkeys(b['model_id'] for b in blocks))
             if route == 'local':
                 query = normalize_name(text)
                 if query in seen:
@@ -212,9 +224,12 @@ def retry_name(cell, match, matcher, threshold, crop):
                 local_ms += (time.perf_counter()-started)*1000
                 trace['local_ms'] = round(local_ms, 3)
             else:
+                if route == 'retry' and _fragmented_worse(cell['text'], text):
+                    trace['attempts'].append(dict(route=route, text=text, models=models,
+                                                  score=0, skipped='fragmented'))
+                    continue
                 candidate = verified if route == 'fitting_retry' else matcher.match(text)
             score = (candidate.get('best') or {}).get('score', 0)
-            models = list(dict.fromkeys(b['model_id'] for b in blocks))
             trace['attempts'].append(dict(route=route, text=text, models=models, score=score))
             if route == 'local':
                 best = candidate.get('best') or {}

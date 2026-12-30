@@ -589,6 +589,32 @@ def _process_route_body(data, profile, job_dir, rectify):
     from .ocr import text_quality_gate as tqg
     text_review_v3 = tqg.enabled()
     profile.phase('OCR P1: сборка товарных строк')
+    isolated_quantity = {}
+    blank_quantities = [idx for idx in range(1, body_row_count+1)
+                        if not str(readouts[(idx,'quantity')].get('text') or '').strip()]
+    if len(blank_quantities) > 1:
+        from .ocr import engine as _ocr_engine
+        _name_count = min(len(_ocr_engine._NAME_LANES),
+                          max(1, positive_int('OCR_NAME_LANES', len(_ocr_engine._NAME_LANES))))
+        if setting('OCR_SPLIT_ROWS', '1') != '1' or setting('OCR_TABLE_PARALLEL', '1') != '1':
+            _name_count = 1
+        _isolated_lanes = _ocr_engine._NAME_LANES[:_name_count]
+        if len(_isolated_lanes) > 1:
+            def read_isolated(idx, lane):
+                with _ocr_engine.inference_lane(lane):
+                    token = _ocr_engine._NAME_MODEL.set('v5_cyrillic_mobile')
+                    try:
+                        with rec_scope([(idx,'quantity')], 'isolated_quantity'):
+                            return read_isolated_quantity(crop_map[idx,'quantity'])
+                    finally:
+                        _ocr_engine._NAME_MODEL.reset(token)
+            with ThreadPoolExecutor(max_workers=min(len(blank_quantities), len(_isolated_lanes)),
+                                    thread_name_prefix='isolated-quantity') as pool:
+                futures = {idx: pool.submit(copy_context().run, read_isolated, idx,
+                                            _isolated_lanes[pos % len(_isolated_lanes)])
+                           for pos, idx in enumerate(blank_quantities)}
+                for idx in blank_quantities:
+                    isolated_quantity[idx] = futures[idx].result()
     for idx in range(1, body_row_count+1):
         k = columns['number']
         cells = {'number': {
@@ -604,8 +630,11 @@ def _process_route_body(data, profile, job_dir, rectify):
             if observed and observed['confidence']>=.9 and number(observed['text']) is not None:
                 cells['price'].update(**observed,strategy='uncropped_price',model_id='v5_cyrillic_mobile')
         if not str(cells['quantity'].get('text') or '').strip():
-            with rec_scope([(idx,'quantity')], 'isolated_quantity'):
-                retry_digit = read_isolated_quantity(crop_map[idx,'quantity'])
+            if idx in isolated_quantity:
+                retry_digit = isolated_quantity[idx]
+            else:
+                with rec_scope([(idx,'quantity')], 'isolated_quantity'):
+                    retry_digit = read_isolated_quantity(crop_map[idx,'quantity'])
             if retry_digit:
                 cells['quantity'].update(**retry_digit, strategy='isolated_quantity',
                                          model_id='v5_cyrillic_mobile')

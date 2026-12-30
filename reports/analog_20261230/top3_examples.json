@@ -1,0 +1,286 @@
+{
+  "source": "live App.invoicing.analog_ranker.rerank against catalog buh_kz_01",
+  "cases": [
+    {
+      "query": "Короткая Резьба Ø25",
+      "quantity": 4,
+      "candidates": [
+        {
+          "name": "Муфта компрессионная с наруж. резьбой 25 х1\"",
+          "analog_probability": 0.9316,
+          "score": 61.75,
+          "stock_quantity": "102.000",
+          "unit": "шт",
+          "reasons": [
+            "Ранжированный документальный аналог · вероятность 93%",
+            "За: Вхождение названия в название (54%)",
+            "За: Совпадение чисел запроса (100% чисел запроса)",
+            "За: Сходство фрагментов слов (7%)",
+            "За: Совпадение словаря слов (17%)",
+            "Документальная связь: короткая трубная резьба → резьбовая муфта (вес 65)",
+            "25 → 25 DN"
+          ],
+          "contributions": [
+            {
+              "feature": "token_containment",
+              "label": "Совпадение слов запроса",
+              "value": 0.3333,
+              "value_text": "33% слов запроса",
+              "contribution": 0.3101
+            },
+            {
+              "feature": "token_jaccard",
+              "label": "Совпадение словаря слов",
+              "value": 0.1667,
+              "value_text": "17%",
+              "contribution": 0.7082
+            },
+            {
+              "feature": "char_partial",
+              "label": "Вхождение названия в название",
+              "value": 0.5405,
+              "value_text": "54%",
+              "contribution": 1.4353
+            },
+            {
+              "feature": "char_ngram",
+              "label": "Сходство фрагментов слов",
+              "value": 0.0652,
+              "value_text": "7%",
+              "contribution": 0.9141
+            },
+            {
+              "feature": "numbers_containment",
+              "label": "Совпадение чисел запроса",
+              "value": 1.0,
+              "value_text": "100% чисел запроса",
+              "contribution": 1.2245
+            },
+            {
+              "feature": "measure_closeness",
+              "label": "Близость объёма/массы/мощности",
+              "value": 1.0,
+              "value_text": "близость величины 100%",
+              "contribution": 0.4406
+            },
+            {
+              "feature": "graph_weight",
+              "label": "Вес связи документного графа",
+              "value": 0.65,
+              "value_text": "вес 65%",
+              "contribution": 0.1769
+            },
+            {
+              "feature": "heuristic_score",
+              "label": "Оценка прежних правил подбора",
+              "value": 0.1282,
+              "value_text": "прежние правила 13%",
+              "contribution": 0.0813
+            }
+          ]
+        },
+        {
+          "name": "Муфта компрессионная с внутр. резьбой 25 х1 VALFEX 125/25",
+          "analog_probability": 0.901,
+          "score": 61.75,
+          "stock_quantity": "79.000",
+          "unit": "шт",
+          "reasons": [
+            "Ранжированный документальный аналог · вероятность 90%",
+            "За: Вхождение названия в название (53%)",
+            "За: Совпадение чисел запроса (100% чисел запроса)",
+            "За: Сходство фрагментов слов (5%)",
+            "За: Совпадение словаря слов (12%)",
+            "Документальная связь: короткая трубная резьба → резьбовая муфта (вес 65)",
+            "25 → 25 DN"
+          ],
+          "contributions": [
+            {
+              "feature": "token_containment",
+              "label": "Совпадение слов запроса",
+              "value": 0.3333,
+              "value_text": "33% слов запроса",
+              "contribution": 0.3101
+            },
+            {
+              "feature": "token_jaccard",
+              "label": "Совпадение словаря слов",
+              "value": 0.125,
+              "value_text": "12%",
+              "contribution": 0.5312
+            },
+            {
+              "feature": "char_partial",
+              "label": "Вхождение названия в название",
+              "value": 0.5263,
+              "value_text": "53%",
+              "contribution": 1.3976
+            },
+            {
+              "feature": "char_ngram",
+              "label": "Сходство фрагментов слов",
+              "value": 0.0517,
+              "value_text": "5%",
+              "contribution": 0.7249
+            },
+            {
+              "feature": "numbers_containment",
+              "label": "Совпадение чисел запроса",
+              "value": 1.0,
+              "value_text": "100% чисел запроса",
+              "contribution": 1.2245
+            },
+            {
+              "feature": "measure_closeness",
+              "label": "Близость объёма/массы/мощности",
+              "value": 1.0,
+              "value_text": "близость величины 100%",
+              "contribution": 0.4406
+            },
+            {
+              "feature": "graph_weight",
+              "label": "Вес связи документного графа",
+              "value": 0.65,
+              "value_text": "вес 65%",
+              "contribution": 0.1769
+            },
+            {
+              "feature": "heuristic_score",
+              "label": "Оценка прежних правил подбора",
+              "value": 0.1282,
+              "value_text": "прежние правила 13%",
+              "contribution": 0.0813
+            }
+          ]
+        },
+        {
+          "name": "Муфта с наруж.резьбой 25  мм  х  1\"",
+          "analog_probability": 0.8351,
+          "score": 61.75,
+          "stock_quantity": "83.000",
+          "unit": "шт",
+          "reasons": [
+            "Ранжированный документальный аналог · вероятность 84%",
+            "За: Вхождение названия в название (47%)",
+            "За: Совпадение чисел запроса (100% чисел запроса)",
+            "За: Сходство фрагментов слов (9%)",
+            "За: Близость объёма/массы/мощности (близость величины 100%)",
+            "Документальная связь: короткая трубная резьба → резьбовая муфта (вес 65)",
+            "25 → 25 DN"
+          ],
+          "contributions": [
+            {
+              "feature": "char_partial",
+              "label": "Вхождение названия в название",
+              "value": 0.4737,
+              "value_text": "47%",
+              "contribution": 1.2578
+            },
+            {
+              "feature": "char_ngram",
+              "label": "Сходство фрагментов слов",
+              "value": 0.0857,
+              "value_text": "9%",
+              "contribution": 1.2013
+            },
+            {
+              "feature": "numbers_containment",
+              "label": "Совпадение чисел запроса",
+              "value": 1.0,
+              "value_text": "100% чисел запроса",
+              "contribution": 1.2245
+            },
+            {
+              "feature": "measure_closeness",
+              "label": "Близость объёма/массы/мощности",
+              "value": 1.0,
+              "value_text": "близость величины 100%",
+              "contribution": 0.4406
+            },
+            {
+              "feature": "graph_weight",
+              "label": "Вес связи документного графа",
+              "value": 0.65,
+              "value_text": "вес 65%",
+              "contribution": 0.1769
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "query": "Втулка для тачки 020",
+      "quantity": 1,
+      "candidates": [
+        {
+          "name": "3.25/3.00-8 PNEUMATIC WHEEL, 16MM. КОЛЕСО ДЛЯ ТАЧКИ (ДЛЯ САДОВОДСТВА И СТРОИТЕЛЬНО-ХОЗЯЙСТВЕННЫХ РАБ",
+          "analog_probability": 0.8286,
+          "score": 82.86,
+          "stock_quantity": "6.000",
+          "unit": "шт",
+          "reasons": [
+            "Ранжированный документальный аналог · вероятность 83%",
+            "За: Совпадает назначение (назначение)",
+            "За: Вхождение названия в название (60%)",
+            "За: Сходство фрагментов слов (7%)",
+            "За: Совпадение слов запроса (50% слов запроса)",
+            "Против: Несвязанный тип товара (другой несвязанный тип)"
+          ],
+          "contributions": [
+            {
+              "feature": "type_conflict",
+              "label": "Несвязанный тип товара",
+              "value": 1.0,
+              "value_text": "другой несвязанный тип",
+              "contribution": -1.0883
+            },
+            {
+              "feature": "token_containment",
+              "label": "Совпадение слов запроса",
+              "value": 0.5,
+              "value_text": "50% слов запроса",
+              "contribution": 0.4652
+            },
+            {
+              "feature": "token_jaccard",
+              "label": "Совпадение словаря слов",
+              "value": 0.1,
+              "value_text": "10%",
+              "contribution": 0.4249
+            },
+            {
+              "feature": "char_partial",
+              "label": "Вхождение названия в название",
+              "value": 0.6,
+              "value_text": "60%",
+              "contribution": 1.5932
+            },
+            {
+              "feature": "char_ngram",
+              "label": "Сходство фрагментов слов",
+              "value": 0.0659,
+              "value_text": "7%",
+              "contribution": 0.9241
+            },
+            {
+              "feature": "purpose_match",
+              "label": "Совпадает назначение",
+              "value": 1.0,
+              "value_text": "назначение",
+              "contribution": 1.6933
+            },
+            {
+              "feature": "heuristic_score",
+              "label": "Оценка прежних правил подбора",
+              "value": 0.3824,
+              "value_text": "прежние правила 38%",
+              "contribution": 0.2426
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "catalog_items": 3563,
+  "stock_as_of": "2026-11-11T13:41:04Z"
+}

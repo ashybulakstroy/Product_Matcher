@@ -89,17 +89,42 @@ def gamma(image):
     return cv2.cvtColor(out,cv2.COLOR_GRAY2BGR) if image.ndim==3 else out
 
 
-@_deep_timed("ocr", "App/ocr/text_selective.py:suspect")
-def suspect(text,score):
-    base = (not text.strip() or score<float(setting('OCR_TEXT_SELECTIVE_MIN_CONF','0.80'))
-            or not re.search(r'\w|[¼½¾⅛⅜⅝⅞]',text) or bool(re.search(r'[/–-]$',text.strip())))
-    if base: return True
+def _mixed_script(text):
     # A single token that mixes Latin and Cyrillic letters is usually an OCR
     # script confusion (for example 'Суclon' instead of 'Cyclon').
     for token in re.findall(r'\w+', text or ''):
         if re.search(r'[A-Za-z]', token) and re.search(r'[А-Яа-яЁё]', token):
             return True
     return False
+
+
+@_deep_timed("ocr", "App/ocr/text_selective.py:suspect")
+def suspect(text,score):
+    base = (not text.strip() or score<float(setting('OCR_TEXT_SELECTIVE_MIN_CONF','0.80'))
+            or not re.search(r'\w|[¼½¾⅛⅜⅝⅞]',text) or bool(re.search(r'[/–-]$',text.strip())))
+    if base: return True
+    # Confident mixed-script brand names (for example 'Rоdех' or 'КWL') are
+    # common homoglyph readings; retrying them mostly adds latency and worse
+    # Latin candidates. Keep retrying low-confidence mixed-script lines.
+    if score >= float(setting('OCR_TEXT_MIXED_SCRIPT_MIN_CONF','0.93')):
+        return False
+    return _mixed_script(text)
+
+
+def _prefer_candidate(candidate, chosen):
+    if not candidate['text'].strip():
+        return False
+    if not chosen['text'].strip():
+        return True
+    cand_suspect = suspect(candidate['text'], candidate['confidence'])
+    chosen_suspect = suspect(chosen['text'], chosen['confidence'])
+    if not cand_suspect and chosen_suspect:
+        # A much less confident reading must not replace a strong one just
+        # because it happens to avoid one suspect heuristic.
+        if chosen['confidence'] >= .90 and candidate['confidence'] < chosen['confidence'] - .10:
+            return False
+        return True
+    return cand_suspect == chosen_suspect and candidate['confidence'] > chosen['confidence'] + .03
 
 
 @_deep_timed("ocr", "App/ocr/text_selective.py:join")
@@ -159,7 +184,10 @@ def _with_wrap_check(bands, read):
             following = pending[2]
             tail = following['text'].lstrip()
             if tail and following['confidence'] >= .80:
-                wrapped = bool(re.fullmatch(r'[А-Яа-яЁё][а-яё]|[A-Za-z][a-z]',text[-2]+tail[0]))
+                # Match join(): a trailing hyphen between two letters is a
+                # word wrap, including uppercase continuations (ГЕ- + РМЕТИКА).
+                wrapped = bool(re.match(r'[^\W\d_]', text[-2]) and
+                               re.match(r'[^\W\d_]', tail[0]))
         yield i,a,b,crop,x,first,wrapped
 
 
@@ -233,22 +261,27 @@ def read_name(image,row_id,column_id,offset,*,primary,secondary,last_model,lock,
         # try the gamma variant and the V5 recognizer before accepting the line.
         if not wrapped and suspect(chosen['text'],chosen['confidence']):
             # Prefer the English recognizer for Latin-script lines; it is both
-            # faster and more accurate than V5 on names like 'Cyclon'.
-            try:
-                from .engine import _run_english_rec
-                with lock:
-                    r=_run_english_rec(crop)
-                en=dict(text=str(r.txts[0]) if r.txts else '',confidence=float(r.scores[0]) if r.txts else 0.,model_id='v5_english_mobile',route='english_rec_only',wall_ms=0)
-                en['fragment_key'] = fragment_key(crop)
-                candidates.append(en)
-                combined = _quoted_brand(first, en)
-                if combined and not suspect(combined['text'], combined['confidence']):
-                    candidates.append(combined)
-                    chosen=combined
-                elif en['text'].strip() and ((not suspect(en['text'],en['confidence']) and suspect(chosen['text'],chosen['confidence'])) or (suspect(en['text'],en['confidence'])==suspect(chosen['text'],chosen['confidence']) and en['confidence']>chosen['confidence']+.03)):
-                    chosen=en
-            except Exception:
-                pass
+            # faster and more accurate than V5 on names like 'Cyclon'. Pure
+            # Cyrillic readable lines (for example 'МЛ') are not sent there.
+            allow_english = (bool(re.search(r'[A-Za-z]', first['text']))
+                             or not re.search(r'[А-Яа-яЁё]', first['text'])
+                             or first['confidence'] < .65)
+            if allow_english:
+                try:
+                    from .engine import _run_english_rec
+                    with lock:
+                        r=_run_english_rec(crop)
+                    en=dict(text=str(r.txts[0]) if r.txts else '',confidence=float(r.scores[0]) if r.txts else 0.,model_id='v5_english_mobile',route='english_rec_only',wall_ms=0)
+                    en['fragment_key'] = fragment_key(crop)
+                    candidates.append(en)
+                    combined = _quoted_brand(first, en)
+                    if combined and not suspect(combined['text'], combined['confidence']):
+                        candidates.append(combined)
+                        chosen=combined
+                    elif _prefer_candidate(en, chosen):
+                        chosen=en
+                except Exception:
+                    pass
             if suspect(chosen['text'],chosen['confidence']):
                 try:
                     from .engine import _text_selective_v5
@@ -257,7 +290,7 @@ def read_name(image,row_id,column_id,offset,*,primary,secondary,last_model,lock,
                     v5=dict(text=str(r.txts[0]) if r.txts else '',confidence=float(r.scores[0]) if r.txts else 0.,model_id='v5_cyrillic_mobile',route='v5_rec_only',wall_ms=0)
                     v5['fragment_key'] = fragment_key(crop)
                     candidates.append(v5)
-                    if v5['text'].strip() and ((not suspect(v5['text'],v5['confidence']) and suspect(chosen['text'],chosen['confidence'])) or (suspect(v5['text'],v5['confidence'])==suspect(chosen['text'],chosen['confidence']) and v5['confidence']>chosen['confidence']+.03)):
+                    if _prefer_candidate(v5, chosen):
                         chosen=v5
                 except Exception:
                     pass
