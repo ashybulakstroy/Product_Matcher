@@ -514,13 +514,14 @@ def invoice_document(receipt, generation):
     try:
         issuer = json.loads(ISSUER_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise ValueError(
-            f"Не найден файл реквизитов счёта: {ISSUER_PATH}. "
-            "Скопируйте invoice_issuer.json в папку data проекта."
-        ) from None
+        issuer = {}
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"Файл реквизитов счёта недоступен или повреждён: {ISSUER_PATH} ({error})") from None
+    if not isinstance(issuer, dict):
+        raise ValueError("Проверьте формат файла data/invoice_issuer.json.")
     errors = list(generation["warnings"])
+    if not issuer:
+        errors.insert(0, "Черновик без реквизитов поставщика. Для подтверждения счёта добавьте data/invoice_issuer.json.")
     try:
         date = datetime.strptime(receipt.get("date") or "", "%d.%m.%Y").strftime("%d.%m.%Y")
     except ValueError:
@@ -532,6 +533,8 @@ def invoice_document(receipt, generation):
             "issuer": issuer, "items": generation["items"], "total": generation["total"],
             "vat_amount": generation["vat_amount"], 'vat_in_line_amounts':generation.get('vat_in_line_amounts',True),
             'price_decimal_places':generation.get('price_decimal_places'), "errors": list(dict.fromkeys(errors)), "ready": not errors}
+    if not issuer:
+        document["issuer_missing"] = True
     document["print_form"] = print_fields(document)
     document["token"] = hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     return document

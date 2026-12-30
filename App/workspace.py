@@ -46,6 +46,8 @@ class ReceiptPipeline:
         with self.catalog_lock:
             if signature != self.catalog_signature:
                 entries, workbooks = load_catalog(directory)
+                from .invoicing.hybrid_search import set_neighbors
+                set_neighbors(entries)
                 self.matcher, self.catalog_count = CatalogMatcher(entries, knowledge=self.knowledge), len(entries)
                 self.catalog_index = {entry["normalized"]:entry for entry in entries}
                 self.catalog_signature = signature

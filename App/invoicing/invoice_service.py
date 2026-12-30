@@ -266,6 +266,8 @@ def _exact_amounts(source: dict, generation_result: dict) -> list[str]:
 def exchange_reasons(model: dict) -> list[str]:
     """Completeness for exchange, independently of mapping learning/finalizing."""
     reasons=[]
+    if model.get('document', {}).get('issuer_missing'):
+        reasons.append('Для передачи в 1С добавьте реквизиты поставщика в data/invoice_issuer.json.')
     if model.get('validation_status') != 'match':
         reasons.append('Числа чека не прошли контрольную сверку.')
     items=model.get('generation', {}).get('items', [])

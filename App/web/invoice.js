@@ -58,9 +58,8 @@ async function fetchModel(preview){
     if(response.ok)return await response.json();
     let message='Счёт не построен';
     try{const data=await response.json();if(data&&data.error)message=data.error;}catch(error){}
-    toast(message);
-    return null;
-  }catch(error){toast('Счёт недоступен: '+error.message);return null;}
+    throw Error(message);
+  }catch(error){throw Error('Счёт недоступен. '+error.message);}
 }
 
 function pickFromRows(model){
@@ -594,6 +593,11 @@ async function refreshModel(){
       clock?.mark(stage);
       stage=null;
       preparation('Подготовка завершена. Документ готов к просмотру. При наличии замечаний проверьте их перед передачей в 1С.',false);
+    }
+    if(model.document?.issuer_missing){
+      status='Черновик без реквизитов';
+      preparation('Черновик без реквизитов поставщика. Для подтверждения добавьте data/invoice_issuer.json.'+
+        (preview?'':' Также проверьте суммы чека.'),false,true);
     }
   }catch(error){
     if(revision!==INV.revision)return;

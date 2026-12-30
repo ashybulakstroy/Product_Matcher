@@ -115,6 +115,12 @@ def render_invoice_pdf(document, *, allow_draft=False):
               Spacer(1, 17*mm), p(form["tax_notice"], tax)]
     story += [table, Spacer(1, 2*mm), KeepTogether(ending)]
     def footer(canvas, doc):
+        if document.get("issuer_missing"):
+            canvas.saveState()
+            canvas.setFont("InvoiceBold", 10)
+            canvas.setFillColor(colors.darkred)
+            canvas.drawCentredString(A4[0]/2, A4[1]-8*mm, "ЧЕРНОВИК БЕЗ РЕКВИЗИТОВ ПОСТАВЩИКА · НЕ ДЛЯ ОПЛАТЫ")
+            canvas.restoreState()
         canvas.setFont("Invoice", 8)
         canvas.drawRightString(195*mm, 9*mm, str(doc.page))
     pdf.build(story, onFirstPage=footer, onLaterPages=footer)

@@ -364,11 +364,32 @@ def warmup():
         names = tuple(str(card.get("name") or "") for card in index.get("items") or [])
         if not names:
             return False
+        if not knowledge.FILE.exists():
+            from .hybrid_search import warmup as warmup_stock
+            warmup_stock(names)
+            return True
         _build_catalog_pool(names, knowledge.version())
         return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         logging.exception("Analog ranker warmup failed")
         return False
+
+
+MIN_CLOSE_OPTIONS = 5
+
+
+def enough_options(cards, limit=MAX_RESULTS):
+    from .invoice_identity import product_keys
+    seen = set()
+    count = 0
+    for card in cards:
+        keys = product_keys(card)
+        if keys and seen.isdisjoint(keys):
+            count += 1
+        seen.update(keys)
+        if count >= min(limit, MIN_CLOSE_OPTIONS):
+            return True
+    return False
 
 
 def rerank(query, index, existing, *, eligible=None, receipt_price=None, required_quantity=None,

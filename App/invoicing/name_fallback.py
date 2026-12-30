@@ -264,10 +264,17 @@ def suggestions(query, index, *, force=False, eligible=None, analog_only=False, 
                 receipt_price=None, required_quantity=None):
     existing = _base_suggestions(query, index, force=force, eligible=eligible,
                                  analog_only=analog_only, semantic_only=semantic_only)
-    if (not query or not analog_only or semantic_only or not analogs_enabled()
+    if (not query or semantic_only or not analogs_enabled()
             or index.get("stock_source") == "json_error"
             or os.getenv("INVOICE_V5_FALLBACK", "1").lower() in {"0", "false", "off"}
             or (not force and os.getenv("INVOICE_NAME_FALLBACK", "1").lower() in {"0", "false", "off"})):
+        return existing
+    if not analog_only and (existing or index.get("stock_source") != "json"):
+        return existing
+    if not knowledge.FILE.exists():
+        from .hybrid_search import search
+        return search(query, index, existing, eligible, required_quantity)
+    if not analog_only:
         return existing
     from . import analog_ranker
     from .document_categories import tool_options, rank
