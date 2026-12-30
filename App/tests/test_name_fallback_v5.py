@@ -67,9 +67,16 @@ def test_enriched_pipe_analogs():
     for direct in (True, False):
         result = fallback.suggestions("Полусгон 50", {"items": cards}, analog_only=direct,
                                       force=True, eligible=lambda x: sufficient_stock(x, 2))
-        assert [x["id"] for x in result] == [2, 3, 4, 1]
         assert all(x["requires_review"] for x in result)
-        assert "50 → 25" in str(result[-1]["reasons"])
+        if direct:
+            # Explicit analog search goes through the calibrated ranker and
+            # rejects the unrelated PPR coupling below the probability threshold.
+            assert [x["id"] for x in result] == [2, 3, 4]
+            assert all("analog_probability" in x for x in result)
+            assert "Резьба — внутренняя" in str(result[-1]["reasons"])
+        else:
+            assert [x["id"] for x in result] == [2, 3, 4, 1]
+            assert "50 → 25" in str(result[-1]["reasons"])
 
 
 def test_card_description_attributes_rank_new_stock(monkeypatch):
@@ -117,8 +124,11 @@ def test_ring_auto_selection_and_explicit_modes(monkeypatch):
     monkeypatch.setattr(fallback.knowledge, "analogs", lambda *a: [fitting])
     index = {"items": [fitting]}
     assert fallback.suggestions(name, index, force=True, semantic_only=True) == []
-    assert fallback.suggestions(name, index, force=True, analog_only=True) == [fitting]
-    assert fallback.suggestions(name, index, force=True) == [fitting]
+    analog = fallback.suggestions(name, index, force=True, analog_only=True)
+    assert [(x.get("id"), x["name"]) for x in analog] == [(fitting.get("id"), fitting["name"])]
+    assert analog[0]["requires_review"] and "analog_probability" in analog[0]
+    auto = fallback.suggestions(name, index, force=True)
+    assert [(x.get("id"), x["name"]) for x in auto] == [(fitting.get("id"), fitting["name"])]
 
 @pytest.mark.skipif(not fallback.knowledge.FILE.exists(), reason="Requires local product catalog")
 def test_hose_fitting_not_selected_by_color():

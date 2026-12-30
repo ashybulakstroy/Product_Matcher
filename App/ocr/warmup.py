@@ -9,7 +9,7 @@ from __future__ import annotations
 from threading import Event, Lock, Thread
 from time import perf_counter, sleep
 import logging
-from ..config import setting
+from ..config import positive_int, setting
 
 _LOGGER = logging.getLogger('uvicorn.error')
 _START_LOCK = Lock()
@@ -96,9 +96,18 @@ def _warm_v5(lane, sample, *, detector=False, english=False):
             worker(sample, use_det=detector, use_cls=False)
 
 
+def _name_lanes():
+    from .engine import _NAME_LANES
+    if setting('OCR_SPLIT_ROWS','1') != '1' or setting('OCR_TABLE_PARALLEL','1') != '1':
+        return _NAME_LANES[:1]
+    count = max(1, min(len(_NAME_LANES), positive_int('OCR_NAME_LANES', len(_NAME_LANES))))
+    return _NAME_LANES[:count]
+
+
 def _worker(is_ocr_busy=None):
     began = perf_counter()
     primary_success = True
+    name_lanes = _name_lanes()
     try:
         delay = max(0, int(setting('OCR_WARMUP_DELAY_MS', '0')))
         if delay:
@@ -119,6 +128,9 @@ def _worker(is_ocr_busy=None):
         if setting('OCR_SPLIT_ROWS','1') == '1' and setting('OCR_TABLE_PARALLEL','1') == '1':
             _track('Tiny / дополнительные названия', lambda: _warm_tiny('extra_names', name_sample))
             _track('Tiny / дополнительные цифры', lambda: _warm_tiny('extra_numeric', num_sample, numeric_model))
+            for index, lane in enumerate(name_lanes[2:], 2):
+                _track(f'Tiny / дополнительные названия {index}',
+                       lambda lane=lane: _warm_tiny(lane, name_sample))
     except Exception as exc:
         primary_success = False
         _LOGGER.warning('Не удалось подготовить прогрев основных моделей: %s: %s', type(exc).__name__, exc)
@@ -138,10 +150,7 @@ def _worker(is_ocr_busy=None):
                 from .thermal_digits import read_ordinal
                 _track('Thermal CNN / нумерация', lambda: read_ordinal(num_sample))
             amount = _synthetic('41250')
-            for lane in ('table_names', 'extra_names'):
-                if lane == 'extra_names' and (setting('OCR_SPLIT_ROWS','1') != '1' or
-                                              setting('OCR_TABLE_PARALLEL','1') != '1'):
-                    continue
+            for lane in name_lanes:
                 for english in (True, False):
                     if is_ocr_busy is not None:
                         while is_ocr_busy():
@@ -149,17 +158,18 @@ def _worker(is_ocr_busy=None):
                     language = 'EN' if english else 'Cyrillic'
                     _track(f'PP-OCRv5 {language} / {lane}',
                            lambda lane=lane, english=english: _warm_v5(lane, name_sample, english=english))
-            for label, lane, det in (
-                    ('PP-OCRv5 Cyrillic Mobile / итог REC', 'footer', False),
-                    ('PP-OCRv5 / итог DET+REC', 'footer', True),
-                    ('PP-OCRv5 Cyrillic Mobile / E4 REC', 'table', False)):
+            for label, lane, det, english in (
+                    ('PP-OCRv5 Cyrillic Mobile / итог REC', 'footer', False, False),
+                    ('PP-OCRv5 / итог DET+REC', 'footer', True, False),
+                    ('PP-OCRv5 Cyrillic Mobile / E4 REC', 'table', False, False),
+                    ('PP-OCRv5 EN / table', 'table', False, True)):
                 # The secondary phase must not compete with a running OCR job
                 # when a busy checker was supplied by the HTTP server.
                 if is_ocr_busy is not None:
                     while is_ocr_busy():
                         sleep(0.05)
-                _track(label, lambda lane=lane, det=det: _warm_v5(
-                    lane, amount, detector=det))
+                _track(label, lambda lane=lane, det=det, english=english: _warm_v5(
+                    lane, amount, detector=det, english=english))
     except Exception as exc:
         _LOGGER.warning('Не удалось подготовить прогрев дополнительных моделей: %s: %s', type(exc).__name__, exc)
         with _STATE_LOCK:

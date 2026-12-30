@@ -245,6 +245,7 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def send_data(self, data, content_type, status=200, attachment=None):
             self.send_response(status)

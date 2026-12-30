@@ -7,7 +7,22 @@ from time import perf_counter
 from .engine import inference_lane, onnx_threads
 from .debug_performance import get_debug, report_issue
 from .p1_batch import read_batches
-from ..config import setting
+from ..config import positive_int, setting
+
+NAME_LANES = ('table_names', 'extra_names', 'extra2_names', 'extra3_names')
+NUMERIC_LANES = ('table_numeric', 'extra_numeric')
+
+
+def _balanced_groups(cells, lanes):
+    """Distribute cells across lanes with roughly equal crop heights."""
+    groups = {lane: [] for lane in lanes}
+    weights = {lane: 0 for lane in lanes}
+    order = {lane: index for index, lane in enumerate(lanes)}
+    for cell in sorted(cells, key=lambda c: (-c.image.shape[0], c.row_id, c.column_id)):
+        lane = min(lanes, key=lambda name: (weights[name], order[name]))
+        weights[lane] += int(cell.image.shape[0])
+        groups[lane].append(cell)
+    return groups
 
 
 @_deep_timed("ocr", "App/ocr/cell_mode.py:read_columns")
@@ -46,25 +61,28 @@ def read_columns(cells, cell_reader, *, batch_size=8):
                                error=stats.get('column_error'))
             return result, stats, timing
 
-    split = len(names) >= 5 and setting('OCR_SPLIT_ROWS','1') == '1'
-    groups = {'table_names':names, 'table_numeric':numeric}
-    if split:
-        # Balance multiline names by crop height. Keep each row on one pair of workers.
-        weights = [0, 0]
-        extra = set()
-        for cell in sorted(names, key=lambda c: -c.image.shape[0]):
-            lane = int(weights[0] > weights[1])
-            weights[lane] += cell.image.shape[0]
-            if lane:
-                extra.add(cell.row_id)
-        for field, items in [('names', names), ('numeric', numeric)]:
-            groups['table_'+field] = [c for c in items if c.row_id not in extra]
-            groups['extra_'+field] = [c for c in items if c.row_id in extra]
+    split_rows = setting('OCR_SPLIT_ROWS', '1') == '1'
+    name_count = 1
+    if split_rows and len(names) > 1:
+        name_count = min(len(names), len(NAME_LANES),
+                         max(1, positive_int('OCR_NAME_LANES', len(NAME_LANES))))
+    numeric_count = 1
+    if split_rows and len({cell.row_id for cell in numeric}) >= 5:
+        numeric_count = 2
+    groups, field_lanes = {}, {'names': [], 'numeric': []}
+    for field, items, lanes in (
+            ('names', names, NAME_LANES[:name_count]),
+            ('numeric', numeric, NUMERIC_LANES[:numeric_count])):
+        for lane, group in _balanced_groups(items, lanes).items():
+            if group:
+                groups[lane] = group
+                field_lanes[field].append(lane)
 
     def collect(field):
-        results, stats, timing = futures['table_'+field].result()
-        if split:
-            more, other, second = futures['extra_'+field].result()
+        lanes = field_lanes[field]
+        results, stats, timing = futures[lanes[0]].result()
+        for lane in lanes[1:]:
+            more, other, second = futures[lane].result()
             results.update(more)
             for key in ('requested','cell_calls','cell_fallback','batch_calls','multiline_fallback',
                         'batch_fallback','errors','numeric_roi_ms','numeric_roi_crop_ms',
@@ -76,7 +94,7 @@ def read_columns(cells, cell_reader, *, batch_size=8):
                 stats['errors'].append(other['column_error'])
             timing = dict(timing, start_ms=min(timing['start_ms'],second['start_ms']),
                           end_ms=max(timing['end_ms'],second['end_ms']))
-            timing['wall_ms'] = round(timing['end_ms']-timing['start_ms'],3)
+        timing['wall_ms'] = round(timing['end_ms']-timing['start_ms'],3)
         return results, stats, timing
 
     with ThreadPoolExecutor(max_workers=len(groups), thread_name_prefix='table-ocr') as executor:
@@ -85,8 +103,8 @@ def read_columns(cells, cell_reader, *, batch_size=8):
         name_results, name_stats, name_time = collect('names')
         numeric_results, numeric_stats, numeric_time = collect('numeric')
 
-    # Keep ROI budgets and measurements exclusively from the numeric worker.
-    # Its CPU preparation is no longer delayed by the product-name recognition.
+    # Keep ROI budgets and measurements exclusively from the numeric workers.
+    # Their CPU preparation is no longer delayed by the product-name recognition.
     stats = dict(numeric_stats)
     stats['worker_timings'] = {lane:f.result()[2] for lane,f in futures.items()}
     for key in ('requested', 'cell_calls', 'cell_fallback', 'batch_calls',

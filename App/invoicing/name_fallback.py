@@ -260,7 +260,8 @@ def analogs_enabled():
     return os.getenv("INVOICE_FUNCTIONAL_ANALOGS", "1").lower() not in {"0", "false", "off"}
 
 
-def suggestions(query, index, *, force=False, eligible=None, analog_only=False, semantic_only=False):
+def suggestions(query, index, *, force=False, eligible=None, analog_only=False, semantic_only=False,
+                receipt_price=None, required_quantity=None):
     existing = _base_suggestions(query, index, force=force, eligible=eligible,
                                  analog_only=analog_only, semantic_only=semantic_only)
     if (not query or not analog_only or semantic_only or not analogs_enabled()
@@ -268,9 +269,70 @@ def suggestions(query, index, *, force=False, eligible=None, analog_only=False, 
             or os.getenv("INVOICE_V5_FALLBACK", "1").lower() in {"0", "false", "off"}
             or (not force and os.getenv("INVOICE_NAME_FALLBACK", "1").lower() in {"0", "false", "off"})):
         return existing
+    from . import analog_ranker
+    from .document_categories import tool_options, rank
+    special = tool_options(query, index, eligible)
+    if special is not None:
+        return rank(query, special, index.get("database_id"))
     from .document_graph import expand
-    from .product_terms import lookup_name
-    return expand(lookup_name(query), index, existing, eligible)
+    from .product_terms import is_service_name, lookup_name
+    from .automatic_identity import conflicting_use
+    if analog_ranker.enabled():
+        ranked = analog_ranker.rerank(
+            query, index, existing, eligible=eligible, receipt_price=receipt_price,
+            required_quantity=required_quantity)
+        if ranked:
+            ranked = rank(query, ranked, index.get("database_id"))
+            # Keep old rule/graph suggestions as lower-priority alternatives
+            # below the calibrated top results.  Contested invoice rows still
+            # need the documentary fallback (e.g. welding electrode -> wire,
+            # cable lug JG-10 -> sleeve GM 10-5) even when the ranker's main
+            # pass found a plausible analog, while new ranked hits stay first.
+            # Only retain cards with a reviewed documentary graph link or a
+            # substantive old similarity score: weak generic type-family
+            # candidates (e.g. a 25 mm PPR coupling for "Полусгон 50", old
+            # score 40.5, ranker probability 0.06) must stay rejected.
+            graph_cards = expand(lookup_name(query), index, existing, eligible)
+            seen = {card.get("id") or card.get("name") for card in ranked}
+            append = []
+            for card in graph_cards:
+                identity = card.get("id") or card.get("name")
+                if (identity in seen or card.get("service")
+                        or is_service_name(card.get("name") or "")
+                        or conflicting_use(query, card.get("name") or "")):
+                    continue
+                graph_link = any(str(reason).startswith("Документальная связь:")
+                                 for reason in card.get("reasons") or ())
+                try:
+                    old_score = float(card.get("score") or 0.0)
+                except (TypeError, ValueError):
+                    old_score = 0.0
+                if not graph_link and old_score < 45.0:
+                    continue
+                seen.add(identity)
+                append.append(dict(card, requires_review=True))
+            if append:
+                probabilities = analog_ranker.fallback_probabilities(
+                    query, append, receipt_price=receipt_price)
+                for card in append:
+                    identity = card.get("id") or card.get("name")
+                    if identity in probabilities:
+                        card["fallback_probability"] = probabilities[identity]
+                return ranked + rank(query, append, index.get("database_id"))
+            return ranked
+    expanded = expand(lookup_name(query), index, existing, eligible)
+    if analog_ranker.enabled():
+        # Keep the old reviewed family/graph suggestions when the calibrated
+        # ranker admitted nothing.  Re-scoring with threshold=0 resurrected
+        # very weak pairs and replaced useful graph links.
+        expanded = [
+            dict(card, requires_review=True)
+            for card in expanded
+            if not card.get("service")
+            and not is_service_name(card.get("name") or "")
+            and not conflicting_use(query, card.get("name") or "")
+        ]
+    return rank(query, expanded, index.get("database_id"))
 
 
 def _base_suggestions(query, index, *, force=False, eligible=None, analog_only=False, semantic_only=False):

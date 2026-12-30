@@ -37,13 +37,53 @@ def _forms(word):
 
 _CONFLICTS = (
     (r'пистолет', (r'пен[ауы]\b|пенн\w*', r'герметик\w*', r'полив\w*|орошен\w*', r'клеев\w*')),
-    (r'хомут\w*', (r'металлическ\w*|железн\w*|одноболтов\w*|червячн\w*', r'нейлон\w*|пластиков\w*')),
+    (r'(?:хомут|стяжк)\w*', (r'металл\w*|железн\w*|одноболтов\w*|червячн\w*',
+                              r'нейлон\w*|пластиков\w*')),
     (r'костюм\w*', (r'зимн\w*', r'летн\w*')),
     (r'лопат\w*', (r'снег\w*', r'штыков\w*')),
+    # Automotive oil/air/fuel/gas filters must not replace plumbing/PPR filters.
+    (r'фильтр\w*', (r'маслян\w*|топливн\w*|воздушн\w*|салон\w*|газов\w*|пропан\w*',
+                    r'ppr\w*|ппр\w*|полипропилен\w*|\bводян\w*|\bдля воды\b|'
+                    r'грубой очистки|сетчат\w*|магистральн\w*|кос(?:ой|ая|ые)|грязев\w*')),
+    # Core/twist drills, saws, cutting discs and metal scissors are distinct
+    # tools even when they share a material or the word "по металлу".
+    (r'(?:коронк|[сc]верл|пил(?!оматериал)|бензопил|электропил|ножовк|ножниц|диск)',
+     (r'коронк\w*', r'[сc]верл\w*',
+      r'(?:пил(?!оматериал)\w*|бензопил\w*|электропил\w*|ножовк\w*)',
+      r'ножниц\w*', r'диск\w*')),
+    # A sealing/cartridge mesh is not construction, corner or fiberglass mesh.
+    (r'сетк\w*', (r'ка?р?тридж\w*|фильтр\w*|уплотн\w*',
+                  r'углов\w*|стеклоткан\w*|штукатурн\w*|малярн\w*|дорожн\w*|'
+                  r'рабиц\w*|сварн\w*|кладочн\w*|фасадн\w*|бетонн\w*')),
+    # Circular/electric saws are not garden, hand or recipro saws.
+    (r'(?:пил\w*|бензопил\w*|электропил\w*)',
+     (r'дисков\w*|циркулярн\w*|электрическ\w*|торцовочн\w*|электропил\w*',
+      r'садов\w*|ручн\w*|ножовк\w*|бензин\w*|сабельн\w*|цепн\w*')),
+    # Welding gas/oxygen hoses are not garden/water hoses.
+    (r'шланг\w*', (r'газов\w*|кислород\w*|ацетилен\w*|сварочн\w*|пропан\w*',
+                   r'поливочн\w*|полив\w*|садов\w*|орошен\w*|водопроводн\w*|душев\w*|сливн\w*')),
+    # Jigsaw blades differ from sabre/hand saw, scythe, putty and garden blades.
+    (r'полотн\w*', (r'(?:электро)?лобзик\w*',
+                    r'сабельн\w*|ножовочн\w*|ножовк\w*|рессорн\w*|шпател\w*|шпатл?\w*|'
+                    r'\bшп\w*|черен\w*|лопат\w*|кос\w*|кельм\w*|артель\w*')),
 )
 
 
+_VALVE_WORD = re.compile(r'\bкран\w*', re.I)
+_PIPE_WORD = re.compile(r'\bтруб\w*', re.I)
+
+
+def _valve_pipe_conflict(source, target):
+    """A valve is not a pipe; a mixed query mentioning a valve still prefers a valve."""
+    source_valve, target_valve = bool(_VALVE_WORD.search(source)), bool(_VALVE_WORD.search(target))
+    source_pipe, target_pipe = bool(_PIPE_WORD.search(source)), bool(_PIPE_WORD.search(target))
+    return ((source_valve and not target_valve and target_pipe)
+            or (target_valve and not source_valve and source_pipe))
+
+
 def conflicting_use(source, target):
+    if _valve_pipe_conflict(source, target):
+        return True
     for kind, variants in _CONFLICTS:
         if not all(re.search(r'\b'+kind, text, re.I) for text in (source, target)):
             continue

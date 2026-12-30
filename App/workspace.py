@@ -109,6 +109,8 @@ class ReceiptPipeline:
         warmup.start(is_ocr_busy=self.ocr_lock.locked)
         self.ensure_catalog()
         self._start_search()
+        from .invoicing import analog_ranker
+        analog_ranker.warmup()
         warmup.wait_full()
         self.collector = Collector(self.ocr_lock)
         self.cache = ReceiptCache(self.collector.memory)
@@ -273,12 +275,13 @@ class ReceiptPipeline:
             receipt['header_wait_ms'] = round((perf_counter()-wait_start)*1000,2) if waiting else 0
             job.phase('assemble', 95, 'Сборка и сохранение чека')
             receipt['header_text']=header
-            date=re.search(r"\b\d{2}[./]\d{2}[./]20\d{2}\b",header)
-            order=re.search(r"(?:тапсырыс|заказ|№|\bno\b|\bne\b)[^\d\n]{0,15}(\d{6,})",header,re.I)
+            from .header import parse_date, parse_order
+            date=parse_date(header)
+            order=parse_order(header)
             raw='\n'.join([header]+[' '.join(str(c['text']) for c in r['cells'].values()) for r in rows])
             (job.directory/'ocr_rectified.txt').write_text(raw,encoding='utf8')
-            receipt.update(revision=0,finalized=False,audit_log=[],filename=job.filename, order_number=order[1] if order else '',
-                           date=date[0] if date else '', raw_text=raw, warnings=warnings,
+            receipt.update(revision=0,finalized=False,audit_log=[],filename=job.filename, order_number=order,
+                           date=date, raw_text=raw, warnings=warnings,
                            pass_similarity=PASS_SIMILARITY,catalog_names=self.catalog_count,
                            downloads={k:f'/api/jobs/{job.id}/files/{v}' for k,v in
                                       [('json','receipt.json'),('csv','receipt.csv'),('text','ocr_rectified.txt')]})

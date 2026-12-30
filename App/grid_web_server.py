@@ -19,6 +19,8 @@ async def lifespan(app):
     from . import pipeline
     await run_in_threadpool(runtime)
     warmup.start(is_ocr_busy=lambda: processing.locked())
+    from .invoicing import analog_ranker
+    await run_in_threadpool(analog_ranker.warmup)
     await run_in_threadpool(warmup.wait_full)
     from .train.collector import Collector
     collector = app.state.collector = Collector(processing)

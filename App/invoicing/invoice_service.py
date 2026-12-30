@@ -416,6 +416,8 @@ def train_from_selections(receipt: dict, selections: dict[str, dict], *,
     pair, memory_pairs = training_pairs.screen_pair(model, receipt, database_id=database_id)
     if not memory_pairs:
         raise ValueError("Нет подтверждённых связей для обучения.")
+    from .document_categories import confirmed_examples
+    pair["confirmed_categories"] = confirmed_examples(model)
     case = training_pairs.save_screen_pair(pair, base_dir=training_dir)
     if knowledge_path is not None:
         generation.remember_selections(memory_pairs, path=Path(knowledge_path),

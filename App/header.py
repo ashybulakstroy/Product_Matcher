@@ -1,9 +1,37 @@
 """Read order and date from the paper above the first printed grid rule."""
+from datetime import date as _date
 import re
 
 import cv2
 import numpy as np
 from .ocr.engine import read_line, read_full
+
+
+ORDER = re.compile(r"(?:№|Тапсырыс).*?\d{8,}|(?:Тапсырыс|Заказ)\s*№\s*\d{6,}\b", re.I)
+ORDER_FIELD = re.compile(r"(?:тапсырыс|заказ|№|\bno\b|\bne\b)[^\d\n]{0,15}(\d{6,})", re.I)
+DATE_HINT = re.compile(r"(?<!\d)(?:\d{1,2}\s*[./]\s*\d{1,2}\s*[./]\s*20\d{2}|\d{1,2}\s+\d{1,2}\s*[./]\s*20\d{2}|\d{4}\s*[./]\s*20\d{2})(?!\d)")
+DATE_PATTERNS = (
+    re.compile(r"(?<!\d)(\d{1,2})\s*[./]\s*(\d{1,2})\s*[./]\s*(20\d{2})(?!\d)"),
+    re.compile(r"(?<!\d)(\d{1,2})\s+(\d{1,2})\s*[./]\s*(20\d{2})(?!\d)"),
+    re.compile(r"(?<!\d)(\d{2})(\d{2})\s*[./]\s*(20\d{2})(?!\d)"),
+)
+
+
+def parse_order(text):
+    match = ORDER_FIELD.search(text or "")
+    return match.group(1) if match else ""
+
+
+def parse_date(text):
+    for pattern in DATE_PATTERNS:
+        for match in pattern.finditer(text or ""):
+            day, month, year = (int(match.group(i)) for i in (1, 2, 3))
+            try:
+                _date(year, month, day)
+            except ValueError:
+                continue
+            return f"{day:02d}.{month:02d}.{year}"
+    return ""
 
 
 def _header_bands(ys, gap):
@@ -25,7 +53,7 @@ def header_text(image, grid):
     ys = np.flatnonzero(ink[:,15:-15].sum(axis=1)>13)
     lines = {}
     # Six-digit orders are valid too. Require the printed label for short IDs.
-    order = re.compile(r"(?:№|Тапсырыс).*?\d{8,}|(?:Тапсырыс|Заказ)\s*№\s*\d{6,}\b", re.I)
+    order = ORDER
     def read_band(y, end):
         texts = []
         cols=np.flatnonzero(ink[y:end].sum(axis=0)>=3)
@@ -49,6 +77,12 @@ def header_text(image, grid):
                 lines[band] = read_band(*band)
             parts.extend(lines[band])
             text = "\n".join(parts)
-            if order.search(text) and re.search(r"\d{2}[./]\d{2}[./]20\d{2}",text):
+            if order.search(text) and DATE_HINT.search(text):
                 return text
+        # A printed order label is enough to accept the band pass. The date
+        # may be occluded or read without separators; avoid a slow full-ROI
+        # fallback only because the date did not match a strict pattern.
+        text = "\n".join(parts)
+        if order.search(text):
+            return text
     return "\n".join(line["text"] for line in read_full(roi))

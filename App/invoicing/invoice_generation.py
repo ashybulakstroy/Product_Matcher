@@ -248,7 +248,10 @@ def _fill_draft(items, sources, selections, warnings):
     index = catalog()
     used = Counter()
     occupied = set()
-    pending = []
+    from .invoice_assignment import maximum_assignment
+    from .document_categories import tool_query
+    pending, pools = [], []
+    live = index.get("stock_source") == "json"
     # Manual choices win over remembered and learned suggestions.
     priority = sorted(items, key=lambda r: r.get("match_status") != "manual")
     for row in priority:
@@ -307,27 +310,54 @@ def _fill_draft(items, sources, selections, warnings):
             continue
         product = suggest_catalog(row["source_name"], source.get("article"),
                                   receipt_price=str(source.get("price") or ""), required_quantity=quantity)
+        pool = []
         if product and available(catalog_item(product["id"]), quantity):
-            if product.get("match_method") == "default_fallback" and index.get("stock_source") == "json":
+            if product.get("match_method") == "default_fallback" and live:
                 from .document_graph import expand
                 from .name_fallback import analogs_enabled
                 from .product_terms import lookup_name
                 if analogs_enabled():
                     product = expand(lookup_name(row["source_name"]), index, [product],
                                      lambda card: available(card, quantity), default_only=True)[0]
-            assign(row, product, quantity)
-        elif index.get("stock_source") == "json":
-            pending.append(row)
+            if product.get("match_method") == "product_matcher_v1":
+                product = dict(product, allocation_score=110 + float(product.get("score") or 0))
+            pool.append(product)
+        pending.append(row)
+        pools.append(pool)
 
-    for row in pending:
-        quantity = Decimal(row["quantity"])
-        options = suggestions(row["source_name"], index, analog_only=True,
-                              eligible=lambda card: available(card, quantity))
-        for product in options:
-            if not available(catalog_item(product.get("id")), quantity):
-                continue
-            assign(row, product, quantity)
+    # Expand contested direct hits too, including conflicts introduced by alternatives.
+    expanded = set()
+    while live:
+        counts = Counter(k for pool in pools for k in set().union(*(product_keys(c) for c in pool)))
+        todo = [i for i, pool in enumerate(pools) if i not in expanded and (
+            not pool or tool_query(pending[i]["source_name"])
+            or pool[0].get("match_method") in {"functional_analog", "category_analog"}
+            or any(counts[k] > 1 for k in product_keys(pool[0])))]
+        if not todo:
             break
+        for i in todo:
+            expanded.add(i)
+            row = pending[i]
+            quantity = Decimal(row["quantity"])
+            source = sources[row["source_index"]]
+            options = suggestions(row["source_name"], index, analog_only=True,
+                                  eligible=lambda card: available(card, quantity),
+                                  receipt_price=source.get("price"), required_quantity=quantity)
+            options = [p for p in options if available(catalog_item(p.get("id")), quantity)]
+            if tool_query(row["source_name"]) or (options and pools[i] and
+                    pools[i][0].get("match_method") in {"functional_analog", "category_analog"}):
+                pools[i] = options
+            else:
+                pools[i].extend(options)
+
+    for row, pool in zip(pending, pools):
+        for j, card in enumerate(pool):
+            if card["name"].strip().casefold() == row["source_name"].strip().casefold():
+                pool[j] = dict(card, allocation_score=250)
+    for row, product in zip(pending, maximum_assignment(pools)):
+        quantity = Decimal(row["quantity"])
+        if product and available(catalog_item(product["id"]), quantity):
+            assign(row, product, quantity)
 
 
 def build_generation(receipt, selections=None, suggest=False, database_id=None, *, vat_in_line_amounts=True, preserve_receipt_quantities=False):

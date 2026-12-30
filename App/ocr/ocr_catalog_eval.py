@@ -606,19 +606,19 @@ class CatalogMatcher:
 
 
 
-    def _choices(self, query, names):
-        if len(names)>1000 and len(query)>=8 and os.environ.get("CATALOG_SHORTLIST","1")=="1":
+    def _choices(self, query, names, *, short_ok=False):
+        if len(names)>1000 and (len(query)>=8 or short_ok) and os.environ.get("CATALOG_SHORTLIST","1")=="1":
             # Retain catalogue ordering on ties. WRatio and all numeric penalties
             # still use the full name, only the retrieval pass uses plain Indel.
             pool = process.extract(query,names,scorer=fuzz.ratio,limit=256)
             return {i:names[i] for i in sorted(x[2] for x in pool)}
         return names
 
-    def _match(self, query, names, rank_by_words=False, letter_three=False, *, choices=None, pool=None):
+    def _match(self, query, names, rank_by_words=False, letter_three=False, *, choices=None, pool=None, short_ok=False):
         number_fn = penalty_numbers if letter_three else numbers
         query_numbers = number_fn(query)
         if choices is None:
-            choices = self._choices(query, names)
+            choices = self._choices(query, names, short_ok=short_ok)
         extracted = list(process.extract(query, choices, scorer=fuzz.WRatio,
 
                                          limit=50 if rank_by_words else 15))
@@ -687,11 +687,11 @@ class CatalogMatcher:
 
 
 
-    def _comparison_match(self, query):
+    def _comparison_match(self, query, *, short_ok=False):
 
-        result = self._match(comparison_key(query), self.comparison_names, rank_by_words=True, letter_three=True)
+        result = self._match(comparison_key(query), self.comparison_names, rank_by_words=True, letter_three=True, short_ok=short_ok)
 
-        punctuation = self._match(punctuation_key(query), self.punctuation_names, rank_by_words=True, letter_three=True)
+        punctuation = self._match(punctuation_key(query), self.punctuation_names, rank_by_words=True, letter_three=True, short_ok=short_ok)
 
         if punctuation["best"]["score"] > result["best"]["score"]:
 
@@ -811,7 +811,7 @@ class CatalogMatcher:
 
                 seen.add(variant_query)
 
-                variant_result = self._comparison_match(variant_query)
+                variant_result = self._comparison_match(variant_query, short_ok=True)
 
                 if (variant_result["best"]["score"] > result["best"]["score"]
 

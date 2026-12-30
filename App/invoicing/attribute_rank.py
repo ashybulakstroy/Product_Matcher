@@ -52,9 +52,17 @@ def features(name):
     elif re.search(r'\b(?:болт|диск|хомут|круг|стяжка)\b', t) and pair:
         result['первый размер'], result['второй размер'] = map(float, pair.groups())
     elif re.search(r'шланг|плоскогубц|пассатиж|кисть|сверло|диск|круг|хомут|электрод', t):
-        number('первый размер', r'ø\s*('+NUM+r')\b')
-        if 'первый размер' not in result:
-            number('первый размер', r'(?<![\d./-])('+NUM+r')\s*(?:мм|mm)\b')
+        if 'сверло' in t and pair:
+            # "16.0 х 178 мм" / "0.9 х 32 мм": the first component is the
+            # cutting diameter, the second is the flute/overall length.  Taking
+            # the first "мм" value previously compared a 17 mm drill with the
+            # 178 mm length as if it were the drill size.
+            result['первый размер'] = float(pair[1])
+            result.setdefault('диаметр, мм', float(pair[1]))
+        else:
+            number('первый размер', r'ø\s*('+NUM+r')\b')
+            if 'первый размер' not in result:
+                number('первый размер', r'(?<![\d./-])('+NUM+r')\s*(?:мм|mm)\b')
     if 'подводка' in t:
         number('длина, см', r'('+NUM+r')\s*см\b')
     if 'круг' in t:

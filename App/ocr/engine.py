@@ -16,8 +16,11 @@ _LANE = ContextVar('ocr_engine_lane', default='table')
 _NAME_MODEL = ContextVar('ocr_name_model', default='v5_cyrillic_mobile')
 _LAST_REC_MODEL = ContextVar('ocr_last_rec_model', default=None)
 _models = {}
+_NAME_LANES = ('table_names', 'extra_names', 'extra2_names', 'extra3_names')
+_EXTRA_LANES = ('extra_names', 'extra2_names', 'extra3_names', 'extra_numeric')
 _locks = {lane: threading.RLock() for lane in
-          ('table', 'footer', 'table_names', 'table_numeric', 'extra_names', 'extra_numeric')}
+          ('table', 'footer', 'table_names', 'table_numeric',
+           'extra_names', 'extra2_names', 'extra3_names', 'extra_numeric')}
 
 
 class _LaneLock:
@@ -45,7 +48,7 @@ def onnx_threads():
     """Divide the existing table thread budget between simultaneous columns."""
     configured = positive_int('OCR_ONNX_THREADS', 2)
     lane = _LANE.get()
-    if lane in ('extra_names', 'extra_numeric'):
+    if lane in _EXTRA_LANES:
         return 1
     if lane == 'table_names':
         table_budget = positive_int('OCR_TABLE_ONNX_THREADS', configured)
