@@ -19,6 +19,7 @@ MODEL_FILE = Path(__file__).with_name("analog_ranker.json")
 MODEL_VERSION = 1
 MAX_POOL_CANDIDATES = 140
 MAX_RESULTS = 10
+MIN_CLOSE_OPTIONS = 5
 # Retrieved extras are optional additions to the old rule/graph union, so
 # precision matters more than recall for them.
 EXTRA_MIN_PROBABILITY = 0.80
@@ -213,17 +214,8 @@ def _quick_lexical(view, other_roots):
     return common / max(1, len(view.roots))
 
 
-def _retrieve_extra(query, index, existing_ids, eligible, snapshot, query_view, trained):
-    """Return plausible additional candidates missed by the old rule union."""
-    items = index.get("items") or []
-    if not items:
-        return []
-    names = tuple(str(card.get("name") or "") for card in items)
-    pool = _build_catalog_pool(names, snapshot)
-    types = pool["types"]
+def _wide_positions(query_view, snapshot, pool):
     norms = pool["norms"]
-    roots = pool["roots"]
-
     positions = {}
     relevant_types = _include_related_types(query_view, snapshot)
     for tid in relevant_types:
@@ -251,8 +243,24 @@ def _retrieve_extra(query, index, existing_ids, eligible, snapshot, query_view, 
         for _count, pos in ranked_roots[:MAX_POOL_CANDIDATES]:
             positions.setdefault(pos, "root")
 
-    if not positions:
+    return positions
+
+
+def _retrieve_extra(query, index, existing_ids, eligible, snapshot, query_view, trained, positions=None, pool=None):
+    """Return plausible additional candidates missed by the old rule union."""
+    items = index.get("items") or []
+    if not items:
         return []
+    if pool is None:
+        names = tuple(str(card.get("name") or "") for card in items)
+        pool = _build_catalog_pool(names, snapshot)
+    types = pool["types"]
+    norms = pool["norms"]
+    roots = pool["roots"]
+
+    if positions is None:
+        positions = _wide_positions(query_view, snapshot, pool)
+
     from types import SimpleNamespace
     scored = []
     for pos, source in positions.items():
@@ -298,13 +306,15 @@ def _retrieve_extra(query, index, existing_ids, eligible, snapshot, query_view, 
     # good enough to pass the calibrated probability threshold.
     scored.sort(key=lambda row: (-(row[1] + row[2] + row[3]), row[4]))
     selected = []
-    for source, type_prox, token_cov, char_sim, pos in scored[:MAX_POOL_CANDIDATES]:
+    for source, type_prox, token_cov, char_sim, pos in scored:
         card = items[pos]
         if eligible and not eligible(card):
             continue
         if conflicting_use(query, card.get("name") or ""):
             continue
         selected.append(card)
+        if len(selected) >= MAX_POOL_CANDIDATES:
+            break
     return selected
 
 
@@ -375,7 +385,11 @@ def warmup():
         return False
 
 
-MIN_CLOSE_OPTIONS = 5
+STAGE_LABELS = {
+    1: "Поиск по виду товара и указанному материалу",
+    2: "Поиск по виду товара без ограничения по материалу",
+    3: "Расширенный поиск по связанным категориям и названию",
+}
 
 
 def enough_options(cards, limit=MAX_RESULTS):
@@ -390,6 +404,39 @@ def enough_options(cards, limit=MAX_RESULTS):
         if count >= min(limit, MIN_CLOSE_OPTIONS):
             return True
     return False
+
+
+def _candidate_stages(query, index, base, eligible, snapshot, view, trained):
+    """Delay full-catalog fuzzy retrieval until narrow options are exhausted."""
+    cards = index.get("items") or []
+    pool = _build_catalog_pool(tuple(str(c.get("name") or "") for c in cards), snapshot)
+    positions = {1: {}, 2: {}}
+    known = {1: [], 2: [], 3: []}
+    excluded = {c.get("id") or c.get("name") for c in base}
+
+    def level(name):
+        materials = af._family_matches(name.casefold(), af._MATERIAL_PATTERNS)
+        return 1 if view.materials and view.materials & materials else 2
+
+    for card in base:
+        name = card.get("name") or ""
+        target = af.product_view(name, snapshot)
+        known[level(name) if target.type_id == view.type_id else 3].append(card)
+    for pos in pool["by_type"].get(view.type_id, ()):
+        positions[level(cards[pos].get("name") or "")][pos] = "type"
+    for step in (1, 2, 3):
+        if step < 3 and not positions[step] and not known[step]:
+            continue
+        if step == 3:
+            candidates = _wide_positions(view, snapshot, pool)
+            for group in positions.values():
+                for pos in group:
+                    candidates.pop(pos, None)
+        else:
+            candidates = positions[step]
+        extra = _retrieve_extra(query, index, excluded, eligible, snapshot, view, trained, candidates, pool)
+        excluded.update(c.get("id") or c.get("name") for c in extra)
+        yield step, known[step], extra
 
 
 def rerank(query, index, existing, *, eligible=None, receipt_price=None, required_quantity=None,
@@ -431,35 +478,32 @@ def rerank(query, index, existing, *, eligible=None, receipt_price=None, require
             continue
         seen.add(identity)
         base.append(card)
-    extra = []
-    if retrieve:
-        extra = _retrieve_extra(query, index, seen, eligible, snapshot, query_view, trained)
-    base_ids = {card.get("id") or card.get("name") for card in base}
-    candidates = base + extra
-    if not candidates:
-        return []
-    names_by_card = {card.get("name") for card in candidates}
-    views_by_name = {name: af.product_view(name, snapshot) for name in names_by_card}
-    scored = []
-    for card in candidates:
-        try:
-            probability, items, values = _score_card(
-                query, card, snapshot, query_view, views_by_name, trained,
-                receipt_price=receipt_price, required_quantity=required_quantity)
-        except (ValueError, KeyError, TypeError, ArithmeticError):
-            logging.exception("Analog ranker scoring failed")
-            continue
-        heuristic = values[af.FEATURES.index("heuristic_score")]
-        is_extra = (card.get("id") or card.get("name")) not in base_ids
-        scored.append((probability, raw_logit(values, trained), heuristic, card, items, values, is_extra))
-    if not scored:
-        return []
     cutoff = trained["threshold"] if threshold is None else threshold
     passed = []
-    for probability, logit, heuristic, card, items, values, is_extra in scored:
-        required = max(cutoff, EXTRA_MIN_PROBABILITY) if is_extra else cutoff
-        if probability >= required:
-            passed.append((probability, logit, heuristic, card, items, values))
+    stages = (_candidate_stages(query, index, base, eligible, snapshot, query_view, trained)
+              if retrieve and query_view.type_id else
+              [(0, base, _retrieve_extra(query, index, seen, eligible, snapshot, query_view, trained)
+                if retrieve else [])])
+    for level, known, extra in stages:
+        for card in known + extra:
+            try:
+                probability, items, values = _score_card(
+                    query, card, snapshot, query_view, {}, trained,
+                    receipt_price=receipt_price, required_quantity=required_quantity)
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                logging.exception("Analog ranker scoring failed")
+                continue
+            identity = card.get("id") or card.get("name")
+            required = cutoff if identity in seen else max(cutoff, EXTRA_MIN_PROBABILITY)
+            if not math.isfinite(probability) or probability < required:
+                continue
+            heuristic = values[af.FEATURES.index("heuristic_score")]
+            if level:
+                card = dict(card, search_level=level,
+                            reasons=[STAGE_LABELS[level], *(card.get("reasons") or [])])
+            passed.append((probability, raw_logit(values, trained), heuristic, card, items, values))
+        if level and enough_options((row[3] for row in passed), limit):
+            break
     # The calibrated probability decides whether a candidate is admitted, but
     # sigmoid saturates many strong candidates at 1.0.  Within the same
     # probability bucket, prefer candidates with fewer identity conflicts and
@@ -487,7 +531,7 @@ def rerank(query, index, existing, *, eligible=None, receipt_price=None, require
         # calibrated probability order.
         return 1.0 if probability >= 0.99 else round(probability, 3)
 
-    passed.sort(key=lambda row: (-confidence_band(row[0]), rank_key(row)))
+    passed.sort(key=lambda row: (row[3].get("search_level", 0), -confidence_band(row[0]), rank_key(row)))
     result = []
     for probability, _logit, heuristic, card, items, _values in passed[:limit]:
         result_card = dict(card)

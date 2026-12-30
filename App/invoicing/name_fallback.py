@@ -290,6 +290,10 @@ def suggestions(query, index, *, force=False, eligible=None, analog_only=False, 
             required_quantity=required_quantity)
         if ranked:
             ranked = rank(query, ranked, index.get("database_id"))
+            ranked.sort(key=lambda card: card.get("search_level", 0))
+            if (all(card.get("search_level") in (1, 2) for card in ranked)
+                    and analog_ranker.enough_options(ranked)):
+                return ranked
             # Keep old rule/graph suggestions as lower-priority alternatives
             # below the calibrated top results.  Contested invoice rows still
             # need the documentary fallback (e.g. welding electrode -> wire,
