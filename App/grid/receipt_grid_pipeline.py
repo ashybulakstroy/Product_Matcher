@@ -448,7 +448,8 @@ def fit_grid_roi(image, segmenter, roi, edges, *, result=None, resolution=None, 
     if rotation == 0 and len(rows) >= 2:
         from grid_recovery import split_header
         rows = split_header(crop,segmenter,shape,rows,rails,mask)
-    if align_ink:
+    # Tall, narrow tables can lose a separator in the text of a wrapped name.
+    if align_ink or (len(rows) >= 16 and gray.shape[0] >= 2 * gray.shape[1]):
         rows = align_printed_rows(crop,rotation,shape,rows,rails)
     refine_name_separator(gray, shape, rows, rails)
     timings["pixel_refinement"] = elapsed(start)

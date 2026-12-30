@@ -55,6 +55,8 @@ def initialize_row(row, threshold=87):
         row["articles"] = articles
         accepted = best["score"] >= threshold
         learned = (row.get("match") or {}).get("source") == "manual_mapping"
+        if not learned and row["match"].get("status") == "review" and row["match"].get("gap") == 0:
+            accepted = False
         if accepted:
             row.update(name=best["name"], name_origin="manual_mapping" if learned else "catalog", catalog_key=best["normalized"],
                        article=best.get("article", "") if learned else articles[0] if len(articles) == 1 else "")

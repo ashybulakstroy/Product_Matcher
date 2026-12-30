@@ -99,6 +99,41 @@ def alternate_lines(cell, image, indices=None):
                    row_id=cell.get('row_id'), column_id='name')
 
 
+def _resolved_thread(original, text, match, candidate):
+    """Only resolve an OCR tie when another reading explicitly states the thread."""
+    if match.get('gap') != 0 or not re.search(r'\bnana\b', original, re.I):
+        return False
+    best = candidate.get('best') or {}
+    if best.get('score', 0) < 92 or not re.search(r'\bпапа\b', text, re.I):
+        return False
+    def size(value):
+        return re.findall(r'(?<!\d)0?([1-9]\d?/\d{2})(?!\d)', value)
+    return (bool(size(original)) and size(original) == size(text) == size(best['name'])
+            and re.search(r'\bпапа\b', best['name'], re.I)
+            and any(t['name'] == best['name'] for t in match.get('top_matches', [])[:2]))
+
+
+def _diameter_retry(cell, match, image):
+    """Verify a possible slashed zero with a second reading at a larger scale."""
+    import cv2
+    from . import engine
+    best = (match.get('best') or {}).get('name', '')
+    suffix = re.search(r'Ø(\d{2,3})$', best)
+    if not suffix or len(cell.get('blocks', [])) != 1:
+        return
+    digits = suffix[1]
+    if normalize_name(cell['text']) != normalize_name(best.replace('Ø', '2')):
+        return
+    out = engine._text_selective_v5(cv2.resize(image, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC))
+    if not out.txts:
+        return
+    raw = str(out.txts[0]).strip()
+    corrected = re.sub(r'(?<!\w)[0ОO](?=' + digits + r'$)', 'Ø', raw)
+    if normalize_name(corrected) == normalize_name(best):
+        return dict(cell['blocks'][0], text=raw, confidence=float(out.scores[0]),
+                    model_id='v5_cyrillic_mobile'), corrected
+
+
 def retry_name(cell, match, matcher, threshold, crop):
     if confident(match, threshold) or cell.get('catalog_retry'):
         return match
@@ -109,6 +144,9 @@ def retry_name(cell, match, matcher, threshold, crop):
         indices = _uncertain_lines(cell)
         if indices is not None:
             trace['target_lines'] = [i+1 for i in indices]
+            if not indices and len(cell.get('blocks', [])) == 1 and (match.get('best') or {}).get('missing_query_numbers'):
+                indices = [0]
+                trace['target_lines'] = [1]
             if not indices:
                 return match
         image = crop()
@@ -120,6 +158,10 @@ def retry_name(cell, match, matcher, threshold, crop):
         pool = matcher.retry_choices(cell['text']) if indices and isinstance(matcher, CatalogMatcher) else {}
         winner = None
         def candidates():
+            verified = _diameter_retry(cell, match, image)
+            if verified:
+                block, corrected = verified
+                yield 'diameter_retry', [dict(block, diameter_text=corrected)]
             if pool and indices:
                 trace['pool_size'] = len(pool)
                 for blocks in islice(_saved_variants(lines, original, indices), 5):
@@ -139,6 +181,18 @@ def retry_name(cell, match, matcher, threshold, crop):
             started = time.perf_counter()
             raw = join([b['text'] for b in blocks])
             text = diameter(dict(cell, text=raw, blocks=blocks), image)
+            if route == 'diameter_retry':
+                text = blocks[0]['diameter_text']
+            if (route == 'local' and re.search(r'\bPPR\b', normalize_name(text), re.I)
+                    and re.search(r'\d{2}/\d{2}\s+nana\d/\d', text, re.I)):
+                # English OCR joins the Cyrillic thread label to the fraction and brand.
+                fixed = re.sub(r'\bnana(\d/\d)(?=[a-z])', r'папа \1 ', text, flags=re.I)
+                if fixed != text:
+                    verified = matcher.match(fixed)
+                    target = verified.get('best') or {}
+                    if (confident(verified, threshold) and target.get('score', 0) >= 95
+                            and 'папа' in target['name'].lower()):
+                        text, route = fixed, 'fitting_retry'
             # Reuse the image-confirmed diameter only for the identical numeric suffix.
             if cell.get('before_diameter') and 'Ø' in cell['text']:
                 suffix = cell['text'].rsplit('Ø', 1)[1]
@@ -150,10 +204,15 @@ def retry_name(cell, match, matcher, threshold, crop):
                     continue
                 seen.add(query)
                 candidate = matcher.match_saved(query, pool)
+                if _resolved_thread(cell['text'], text, match, candidate):
+                    candidate = matcher.match(text)
+                    if not _resolved_thread(cell['text'], text, match, candidate):
+                        continue
+                    route = 'thread_retry'
                 local_ms += (time.perf_counter()-started)*1000
                 trace['local_ms'] = round(local_ms, 3)
             else:
-                candidate = matcher.match(text)
+                candidate = verified if route == 'fitting_retry' else matcher.match(text)
             score = (candidate.get('best') or {}).get('score', 0)
             models = list(dict.fromkeys(b['model_id'] for b in blocks))
             trace['attempts'].append(dict(route=route, text=text, models=models, score=score))
@@ -165,7 +224,12 @@ def retry_name(cell, match, matcher, threshold, crop):
                 if candidate['status'] != 'exact_name' and (
                         score < 95 or best.get('normalized') != (match.get('best') or {}).get('normalized')):
                     continue
-            if not confident(candidate, threshold):
+            if route == 'thread_retry':
+                # A runner-up missing a required dimension cannot settle a thread tie.
+                other = [t for t in candidate['top_matches'][1:] if not t.get('missing_query_numbers')]
+                if not other or score - other[0]['score'] < 5 or candidate['best'].get('missing_query_numbers'):
+                    continue
+            elif not confident(candidate, threshold):
                 continue
             if score < ((match.get('best') or {}).get('score') or 0):
                 continue
@@ -179,7 +243,7 @@ def retry_name(cell, match, matcher, threshold, crop):
         trace.update(accepted=True, accepted_route=route)
         cell.pop('before_diameter', None)
         if text != raw:
-            cell['before_diameter'] = raw
+            cell['before_thread_retry' if route == 'fitting_retry' else 'before_diameter'] = raw
         cell.update(text=text, blocks=blocks, model_ids=models,
                     model_id=models[0] if len(models)==1 else 'mixed',
                     confidence=min(b['confidence'] for b in blocks))

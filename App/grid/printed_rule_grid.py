@@ -439,7 +439,12 @@ def align_printed_rows(image, rotation, shape, rows, rails):
         votes = (contrast>4).reshape(len(ys),len(rails)-1,18).mean(axis=2)
         score = .6*votes.mean(axis=1)+.4*np.sort(votes,axis=1)[:,1]
         best = int(np.argmax(score[:-1]-.004*np.abs(shifts)-.002*np.abs(tilts)))
-        if score[best] < max(.52,score[-1]+.075) or (votes[best]>.40).sum()<len(rails)-2:
+        # Three narrow columns can hide a local bend across the wide name column.
+        straight = (len(rows) >= 16 and len(rails) == 5 and score[best] >= .9
+                    and votes[best,1] >= .5 and votes[best,1] >= votes[-1,1] + .1
+                    and np.max(np.abs(model_y-linear_y)) >= 4)
+        gain = .015 if straight else .075
+        if score[best] < max(.52,score[-1]+gain) or (votes[best]>.40).sum()<len(rails)-2:
             adjusted.append(row)
             continue
         # Only use the model outside the observed section, with a smooth transition
