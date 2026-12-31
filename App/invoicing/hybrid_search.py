@@ -2,7 +2,6 @@
 from functools import lru_cache
 import logging
 import os
-from pathlib import Path
 import re
 
 from rapidfuzz import fuzz, process
@@ -100,10 +99,8 @@ def _short_query(text):
 @lru_cache(maxsize=1)
 def _cross_model():
     import hashlib
-    root = Path(__file__).resolve().parents[2] / ".cache/hybrid/cross"
-    files = {"model_quint8_avx2.onnx": "6c2513767fb63d008a4377bef7a7a3555433d9436342bb53e35a3a72ffc52d4b",
-             "tokenizer.json": "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626"}
-    for name, digest in files.items():
+    from App.hybrid_setup import CROSS_DIR as root, CROSS_FILES
+    for name, digest in CROSS_FILES.items():
         if not (root / name).is_file():
             return None
         with (root / name).open("rb") as f:
