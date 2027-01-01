@@ -18,11 +18,11 @@ def ink(image):
 
 
 @_deep_timed("ocr", "App/ocr/text_selective.py:segments_v1")
-def segments_v1(image):
+def segments_v1(image, density=None):
     if image is None or not image.size: return [], 'empty'
     h,w=image.shape[:2]
-    mask=ink(image)
-    active=np.count_nonzero(mask,axis=1)>=max(2,w*.015)
+    if density is None:density=np.count_nonzero(ink(image),axis=1)
+    active=density>=max(2,w*.015)
     edges=np.diff(np.r_[False,active,False].astype(np.int8))
     raw=[(int(a),int(b)) for a,b in zip(np.flatnonzero(edges==1),np.flatnonzero(edges==-1))]
     # Scale from observed ink runs, never absolute cell height.
@@ -46,9 +46,10 @@ def segments_v1(image):
 
 @_deep_timed("ocr", "App/ocr/text_selective.py:segments")
 def segments(image):
-    bands,state=segments_v1(image)
-    if not bands:return bands,state
+    if image is None or not image.size:return [], 'empty'
     density=np.count_nonzero(ink(image),axis=1).astype(float)
+    bands,state=segments_v1(image,density)
+    if not bands:return bands,state
     # Detect two strong ink cores separated by a deep valley inside a merged band.
     peak=float(density.max())
     strong=density>=max(3,peak*.25)

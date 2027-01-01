@@ -54,6 +54,14 @@ def initialize_row(row, threshold=87):
         articles = sorted({source["article"] for source in best.get("sources", []) if source.get("article")})
         row["articles"] = articles
         accepted = best["score"] >= threshold
+        cell=row['cells']['name']
+        if cell.get('real40_review'):
+            accepted=False
+        if cell.get('real40_raw') and accepted:
+            from .receipt_lexicon import signature,codes
+            if signature(best['name'])!=signature(cell['text']) or codes(best['name'])!=codes(cell['text']):
+                accepted=False
+                cell['real40_review']=True
         learned = (row.get("match") or {}).get("source") == "manual_mapping"
         if not learned and row["match"].get("status") == "review" and row["match"].get("gap") == 0:
             accepted = False

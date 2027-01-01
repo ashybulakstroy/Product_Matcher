@@ -97,6 +97,8 @@ def save_text_debug(job_dir, rows, requests, source, rect, columns, trace, input
         events=[e for e in trace.get('events',[]) if key in e.get('cells',[])]
         flags,b=(tqg.selected_reasons(item,c.image,events,threshold,bands_fn=bands) if v3 else reasons(item,c.image,events,threshold))
         if v3:
+            if item.get('real40_review'):
+                flags=[*flags,'real40_numeric_uncertainty']
             item['text_review_required']=bool(flags)
             item['text_review_reasons']=flags
             if not flags: continue

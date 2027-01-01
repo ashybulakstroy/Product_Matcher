@@ -113,6 +113,9 @@ def _worker(is_ocr_busy=None):
         if delay:
             sleep(delay / 1000)
         _set(status='warming_primary')
+        if setting('OCR_REAL40_ENABLE','1')=='1':
+            from .real40 import sessions
+            _track('Real40', sessions)
         name_sample = _synthetic('LUXRAY 150W SMD')
         num_sample = _synthetic('440')
 

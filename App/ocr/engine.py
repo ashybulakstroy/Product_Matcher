@@ -281,7 +281,29 @@ def _read_observed_name_lines(image, row_id, column_id, offset):
 
 @_deep_timed("ocr", "App/ocr/engine.py:read_cell")
 def read_cell(image, row_id, column_id, offset, *, force_single=False):
-    # Experiment: one Cyrillic model for all three primary table fields.
+    if column_id == 'name' and not force_single and setting('OCR_REAL40_ENABLE','1') == '1':
+        from .real40 import route
+        if row_id == _TEXT_LAST_ROW.get() and setting('OCR_REAL40_FAST_CATALOG','1')=='1':
+            from .text_selective import ink
+            from .vat_marker_strict_v1 import vat_marker
+            # Layout selects a probe, never a tax classification.
+            h,w=image.shape[:2]
+            if w>=4*h and h>0:
+                xs=np.flatnonzero(ink(image).any(axis=0))
+                if len(xs) and xs[0]<.12*w and .30*w<=xs[-1]-xs[0]<=.55*w:
+                    try:
+                        probe=_legacy_cell(image,row_id,column_id,offset)
+                    except Exception:
+                        probe=None
+                    if probe:
+                        if vat_marker(probe['text'],require_rate=True):
+                            return probe
+                        return route(image,row_id,offset,lambda:probe)
+        return route(image,row_id,offset,lambda: _legacy_cell(image,row_id,column_id,offset))
+    return _legacy_cell(image,row_id,column_id,offset,force_single=force_single)
+
+
+def _legacy_cell(image,row_id,column_id,offset,*,force_single=False):
     # Set OCR_UNIFIED_TINY_ENABLE=0 to compare with the previous primary routing.
     model = ('v6_tiny_cyrillic_optional'
              if column_id == 'name' or (

@@ -48,6 +48,8 @@ class ReceiptPipeline:
                 entries, workbooks = load_catalog(directory)
                 from .invoicing.hybrid_search import set_neighbors
                 set_neighbors(entries)
+                from .ocr.real40 import set_catalog
+                set_catalog(entries)
                 self.matcher, self.catalog_count = CatalogMatcher(entries, knowledge=self.knowledge), len(entries)
                 self.catalog_index = {entry["normalized"]:entry for entry in entries}
                 self.catalog_signature = signature
@@ -256,7 +258,17 @@ class ReceiptPipeline:
                 match=matcher.match(cell['text']) if r['kind']=='product' else dict(
                     status='excluded_'+r['kind'],best=None,top_matches=[])
                 if r['kind']=='product' and not r.get('name_confirmed') and not receipt.get('cache',{}).get('manual'):
-                    match=retry_name(cell,match,matcher,PASS_SIMILARITY,lambda: name_crop(r))
+                    # Real40 already manages its own reserve and alternate
+                    # readings. Avoid launching another OCR pipeline here.
+                    real40_done = (cell.get('real40_raw') is not None
+                                   and setting('OCR_REAL40_FAST_CATALOG','1')=='1')
+                    if real40_done and not cell.get('real40_review'):
+                        from .ocr.catalog_retry import confident
+                        if not confident(match,PASS_SIMILARITY):
+                            cell.update(real40_review=True,text_review_required=True,
+                                        text_review_reasons=['real40_catalog_unconfirmed'])
+                    if not real40_done and not cell.get('real40_review'):
+                        match=retry_name(cell,match,matcher,PASS_SIMILARITY,lambda: name_crop(r))
                 best=match['best'] or {}
                 r.update(match=match,similarity=best.get('score'),stage='matched',
                          ocr_name_confidence_pct=round((cell.get('confidence') or 0)*100,2),

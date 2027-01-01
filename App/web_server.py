@@ -240,6 +240,8 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
         port = settings.port if port is None else port
     root_dir = Path(output_dir) if output_dir is not None else output_directory()
     store = JobStore(root_dir, processor, max_upload)
+    from App.train.real40_training import Training
+    name_training = Training(root_dir.resolve())
     exchange = ExchangeStore(root_dir / "exchange")
     stock = stock_sync.StockStore(catalog_1c.CATALOG_DIR)
 
@@ -675,7 +677,18 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
         def do_GET(self):
             parts = urlparse(self.path)
             path = unquote(parts.path)
-            if path in {"/", "/index.html", "/app.js", "/styles.css", "/editing.css", "/ocr_activity.js", "/ocr_activity.css",
+            if path == '/api/training/real40':
+                return self.send_json(name_training.status())
+            if path == '/api/training/real40/jobs':
+                jobs = [p for p in root_dir.iterdir() if re.fullmatch('[a-f0-9]{32}', p.name)
+                        and (p/'receipt.json').is_file() and (p/'original.png').is_file()]
+                return self.send_json(sorted((p.name for p in jobs), key=lambda j: (root_dir/j).stat().st_mtime, reverse=True))
+            if re.fullmatch('/api/training/real40/[a-f0-9]{32}', path):
+                try:
+                    return self.send_json(name_training.examples(path.rsplit('/',1)[1]))
+                except (ValueError, OSError, KeyError) as exc:
+                    return self.send_json(dict(error=str(exc)),400)
+            if path in {"/real40.js", "/real40.css", "/", "/index.html", "/app.js", "/styles.css", "/editing.css", "/ocr_activity.js", "/ocr_activity.css",
                         "/invoice.js", "/invoice.css", "/matching_compare.js", "/matching_compare.css", "/voting.js", "/price_sort.js"}:
                 filename = "index.html" if path == "/" else path.lstrip("/")
                 mime = {"html":"text/html", "js":"text/javascript", "css":"text/css"}[filename.split(".")[-1]]
@@ -875,6 +888,25 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
 
         def do_POST(self):
             parts = urlparse(self.path)
+            action = re.fullmatch('/api/training/real40/(save|start|apply)', parts.path)
+            if action:
+                origin = self.headers.get('Origin')
+                if self.headers.get_content_type() != 'application/json' or (origin and urlparse(origin).netloc != self.headers.get('Host')):
+                    self.close_connection = True
+                    return self.send_json(dict(error='Недопустимый запрос'),403)
+                body,error = self.read_small_json(limit=262144)
+                if error:
+                    return self.send_json(error[1],error[0])
+                try:
+                    if action[1] == 'save':
+                        name_training.save(body)
+                    elif action[1] == 'start':
+                        name_training.start()
+                    else:
+                        name_training.apply()
+                    return self.send_json(name_training.status())
+                except (ValueError, OSError, KeyError) as exc:
+                    return self.send_json(dict(error=str(exc)),400)
             cancel_route = re.fullmatch(r'/api/jobs/([a-f0-9]{32})/cancel', parts.path)
             if cancel_route:
                 if self.headers.get('Transfer-Encoding') or self.headers.get('Content-Length', '0') != '0':

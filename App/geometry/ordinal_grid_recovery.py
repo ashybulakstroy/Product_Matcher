@@ -171,6 +171,7 @@ def reread_ordinals(observations, crops, read, *, threshold=.85):
         if chosen is not None:
             observations[row] = {**observations[row], **chosen, 'reread': True}
     report = classify_sequence(observations)
+    report['observations'] = observations
     report['reread_attempts'] = attempts
     return report
 

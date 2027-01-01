@@ -56,7 +56,10 @@ class ReceiptCache:
         config = ROOT/'.env'
         revision = config.stat().st_mtime_ns if config.exists() else 0
         aliases = sorted(self.memory.aliases.items())
-        base = sha256(repr((source,rectify,self.version,revision)).encode()).hexdigest()
+        from App.ocr.real40 import BASE
+        pointer=BASE/'active.txt'
+        generation=pointer.read_bytes() if pointer.exists() else b''
+        base = sha256(repr((source,rectify,self.version,revision,generation)).encode()).hexdigest()
         key = sha256(repr((base,aliases)).encode()).hexdigest()
         enabled = setting('OCR_RECEIPT_CACHE','1')=='1'
         old = self.index.get(key)
