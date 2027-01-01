@@ -666,9 +666,9 @@ function finish(result){
   if(!result)return;
   $('cancel-receipt').hidden=true;
   state.stream?.close();state.stream=null;
-  if(VisualSync.deferFinish(result))return;
+  // Finish immediately so cell animations cannot delay the invoice.
+  VisualSync.reset();
   window.ReceiptUploadGate?.finished(result);
-  VisualSync.finished();
   window.OcrActivity?.finish(true);
   stopTransferFlow();
   const previous=state.result;
@@ -1151,7 +1151,7 @@ const VisualSync = {
   totalSource:null, laserTarget:null, laserBoxes:[],
   scanTarget:null, scanPassUsed:false, active:false, generation:0, frame:null,
   pending:new Map(), inFlight:new Map(), revealed:new Set(),
-  finishing:false, pendingResult:null, cellProtocol:false,
+  cellProtocol:false,
   get presenting(){return this.active&&(this.pending.size>0||this.inFlight.size>0);},
   key(row,field){return `${Number(row)}:${field}`;},
   destination(cell){return cell.field==='total'?$('receipt-total'):receiptCell(cell.row,cell.field);},
@@ -1184,7 +1184,7 @@ const VisualSync = {
     this.acceptCell({row:0,field:'total',value:data.value});
   },
   reset(){
-    this.generation++;this.active=false;this.finishing=false;this.pendingResult=null;
+    this.generation++;this.active=false;
     cancelAnimationFrame(this.frame);this.frame=null;
     this.inFlight.forEach(flight=>flight.cancel?.());this.inFlight.clear();
     this.pending.clear();this.revealed.clear();this.cellProtocol=false;this.stopScan();
@@ -1192,7 +1192,6 @@ const VisualSync = {
     document.querySelectorAll('.receipt-transfer').forEach(el=>el.remove());
   },
   begin(){this.reset();this.active=true;},
-  finished(){this.stopScan();this.setReading(this.laserTarget,[]);},
   startScan(target){
     this.stopScan();this.scanTarget=target;this.scanPassUsed=false;
     state.visualScanTarget=target;state.visualScanPassed=false;
@@ -1258,14 +1257,14 @@ const VisualSync = {
     const generation=this.generation,flight={cancel:null};this.pending.delete(key);this.inFlight.set(key,flight);
     flight.promise=animateCellTransfer(cell,cancel=>flight.cancel=cancel).finally(()=>{
       if(generation!==this.generation)return;
-      this.inFlight.delete(key);this.reveal(key);this.checkFinished();this.schedule();
+      this.inFlight.delete(key);this.reveal(key);this.schedule();
     });
   },
   flush(){
     if(!this.active)return;
     if(document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches){
       this.pending.forEach((_,key)=>this.reveal(key));this.pending.clear();
-      this.inFlight.forEach(flight=>flight.cancel?.());this.checkFinished();return;
+      this.inFlight.forEach(flight=>flight.cancel?.());return;
     }
     const candidates=[...this.pending].filter(([,cell])=>this.source(cell)?.getClientRects().length&&this.destination(cell)?.getClientRects().length);
     if(!this.inFlight.size&&candidates.length){
@@ -1276,23 +1275,6 @@ const VisualSync = {
     for(const [key,cell] of candidates){
       if(visibleCellPoint(this.source(cell),$('input-scroll'))&&visibleCellPoint(this.destination(cell),$('output-scroll')))this.launch(key,cell);
     }
-    // Missing geometry never invents a destination; final data is still available.
-    if(this.finishing&&!this.inFlight.size&&this.pending.size){
-      this.pending.forEach((_,key)=>this.reveal(key));this.pending.clear();
-    }
-    this.checkFinished();
-  },
-  deferFinish(result){
-    if(!this.active)return false;
-    this.finishing=true;this.pendingResult=result;
-    if(result.printed_total_visual&&!this.totalSource)this.totalReady(result.printed_total_visual);
-    state.rows=new Map(result.rows.map(row=>[row.row_id,row]));
-    this.acceptRows(result.rows);renderRows();this.schedule();return true;
-  },
-  checkFinished(){
-    if(!this.finishing||this.pending.size||this.inFlight.size)return;
-    const result=this.pendingResult;this.pendingResult=null;this.finishing=false;this.active=false;
-    cancelAnimationFrame(this.frame);this.frame=null;finish(result);
   },
   handle(event){
     if(event.schema!=='visual-sync-2.0')return;
@@ -1303,7 +1285,7 @@ const VisualSync = {
       case 'scan_region_end':if(this.laserTarget===event.target)this.setReading(event.target,[]);break;
       case 'total_ready':this.totalReady(event);break;
       case 'row_ready':this.rowReady(event.row);break;
-      default:if(event.message&&!this.finishing)$('process-subtitle').textContent=event.message;
+      default:if(event.message)$('process-subtitle').textContent=event.message;
     }
   }
 };

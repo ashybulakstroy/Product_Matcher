@@ -784,13 +784,17 @@ def create_server(host=None, port=None, output_dir=None, processor=None, max_upl
                 return self.send_data(data, 'image/png')
             if suffix == "invoice":
                 started = perf_counter()
+                deferred = parse_qs(parts.query).get("candidates") == ["defer"]
                 with job.condition:
                     if job.status != "done" or not job.result:
                         return self.send_json(dict(error="Дождитесь завершения распознавания."), 409)
                 try:
                     model = invoice_service.invoice_model(job.result,
                                                           selections=invoice_service.load_selections(job),
-                                                          database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False))
+                                                          database_id=self.invoice_context(job), split_empty=invoice_service.load_invoice_state(job).get("split_empty", False),
+                                                          include_candidates=not deferred)
+                    if deferred:
+                        model["candidates_deferred"] = True
                 except ValueError as error:
                     return self.send_json(dict(error=str(error)), 409)
                 except Exception:

@@ -115,6 +115,13 @@ class ReceiptPipeline:
         self._start_search()
         from .invoicing import analog_ranker
         analog_ranker.warmup()
+        # Load the assignment solver and PDF fonts before the first upload.
+        try:
+            from scipy import optimize
+            from .invoicing.invoice_pdf import register_fonts
+            register_fonts()
+        except Exception:
+            logging.exception('Invoice warmup failed; retrying on demand')
         warmup.wait_full()
         self.collector = Collector(self.ocr_lock)
         self.cache = ReceiptCache(self.collector.memory)

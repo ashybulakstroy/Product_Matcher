@@ -52,14 +52,33 @@ function badge(text,kind){
   const span=node('span','inv-badge '+(kind||''),text);return span;
 }
 
-async function fetchModel(preview){
+async function fetchModel(preview,defer=false){
   try{
-    const response=await fetch(`/api/jobs/${INV.jobId}/invoice${preview?'?preview=1':''}`);
+    const params=new URLSearchParams();
+    if(preview)params.set('preview','1');
+    if(defer)params.set('candidates','defer');
+    const response=await fetch(`/api/jobs/${INV.jobId}/invoice?${params}`);
     if(response.ok)return await response.json();
     let message='Счёт не построен';
     try{const data=await response.json();if(data&&data.error)message=data.error;}catch(error){}
     throw Error(message);
   }catch(error){throw Error('Счёт недоступен. '+error.message);}
+}
+
+const candidateRequests=new WeakMap();
+function loadCandidates(model){
+  if(!candidateRequests.has(model)){
+    const request=fetchModel(false).then(full=>{
+      if(full.job_id!==model.job_id||full.revision!==model.revision||
+         full.receipt_revision!==model.receipt_revision){
+        throw Error('Счёт изменился. Обновите предпросмотр.');
+      }
+      model.candidates=full.candidates;
+      model.candidates_deferred=false;
+    }).finally(()=>candidateRequests.delete(model));
+    candidateRequests.set(model,request);
+  }
+  return candidateRequests.get(model);
 }
 
 function pickFromRows(model){
@@ -299,8 +318,23 @@ function renderRow(item,index){
   draw(aiState.options?.length?aiState.options:invCandidates(item));
   details.append(head,body);
   details.open=INV.openRows.has(rowKey);
-  details.addEventListener('toggle',()=>{
+  details.addEventListener('toggle',async()=>{
+    if(!details.isConnected)return;
     if(details.open)INV.openRows.add(rowKey);else INV.openRows.delete(rowKey);
+    const model=INV.model;
+    if(!details.open||!model||search.value||aiState.options?.length)return;
+    if(!model.candidates_deferred){
+      draw(invCandidates(item));
+      return;
+    }
+    list.textContent='Подбираем варианты 1С…';
+    try{
+      await loadCandidates(model);
+      if(details.isConnected&&model===INV.model&&!search.value&&!aiState.options?.length)
+        draw(invCandidates(item));
+    }catch(error){
+      if(details.isConnected&&!search.value)list.textContent=error.message;
+    }
   });
   li.append(details);
   if(item.parts){
@@ -573,7 +607,7 @@ async function refreshModel(){
   try{
     const calc=result()?.calculation;
     const preview=!calc||(calc.validation_status??calc.status)==='match';
-    const model=await fetchModel(preview);
+    const model=await fetchModel(preview,true);
     if(revision!==INV.revision)return;
     if(!model?.generation)throw Error('Не удалось сформировать счёт.');
     const pdf=model.preview_pdf;

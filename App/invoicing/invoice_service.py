@@ -289,7 +289,8 @@ def exchange_reasons(model: dict) -> list[str]:
 
 @with_catalog_snapshot
 def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
-                  suggest: bool = True, database_id: str | None = None, split_empty=False) -> dict:
+                  suggest: bool = True, database_id: str | None = None, split_empty=False,
+                  *, include_candidates=True) -> dict:
     """Full model for GET/preview: generation, document, candidates, readiness."""
     snapshot = snapshot_from_receipt(receipt)
     source = to_generation_source(snapshot)
@@ -342,7 +343,7 @@ def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
                  if row.get('match_status') in {'manual', 'remembered', 'learned'}}
     candidates = {row["row_id"]: _row_candidates(row,
                   allow_analog_fallback=row['row_id'] not in protected, database_id=database_id)
-                  for row in source["items"]}
+                  for row in source["items"]} if include_candidates else {}
     # Display-only catalog price, distinct from the calculated invoice unit price.
     from App.invoicing.catalog_1c import catalog_item
     for item in generation_result['items']:
@@ -350,7 +351,7 @@ def invoice_model(receipt: dict, selections: dict[str, dict] | None = None,
         item['accounting_price'] = _plain(card.get('accounting_price')) if card else None
         if "split_parent" in item:
             continue
-        if (item.get('match_status') == 'suggested' and card
+        if (include_candidates and item.get('match_status') == 'suggested' and card
                 and sufficient_stock(card, item.get('source_quantity'))):
             # A better dimensional match may come from outside the text search's top ten.
             options = candidates[str(item['row_id'])]['items']
