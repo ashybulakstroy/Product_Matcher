@@ -159,6 +159,13 @@ def log_retry_details(log, recovery, stage):
 
 
 
+def _save_png(path,image):
+    ok, encoded = cv2.imencode('.png',image)
+    if not ok:
+        raise ValueError('Не удалось сохранить изображение')
+    path.write_bytes(encoded)
+
+
 def png(image):
     ok, data = cv2.imencode('.png', image)
     if not ok: raise ValueError('Не удалось сохранить изображение')
@@ -293,7 +300,8 @@ def _process_job(data, publish=None, job_id=None, *, rectify=False, rec_tracker)
         (job_dir/'input.bin').write_bytes(data)
         result = _process(data, profile, job_dir, rectify)
         profile.phase('Сохранение результата')
-        (job_dir/'original.png').write_bytes(base64.b64decode(result['original'].split(',', 1)[1]))
+        if result.get('original'):
+            (job_dir/'original.png').write_bytes(base64.b64decode(result['original'].split(',', 1)[1]))
     except Exception as exc:
         if (job_dir/'e4_early_result.json').is_file():
             profile.publish({'e4_background_verification':'failed'})
@@ -358,9 +366,11 @@ def _process_job(data, publish=None, job_id=None, *, rectify=False, rec_tracker)
                                             .get('numeric_experiment',{})
                                             .get('model_ensemble'))
     (job_dir/'numeric_experiment.json').write_text(
-        json.dumps(experiment_payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        json.dumps(experiment_payload, ensure_ascii=False), encoding='utf-8')
     receipt = {key:value for key,value in result.items() if key not in ('original', 'rectified')}
-    (job_dir/'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding='utf-8')
+    # Workspace writes the complete receipt atomically after catalog matching.
+    if getattr(publish,'file_images',False) is not True:
+        (job_dir/'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False), encoding='utf-8')
     if setting('LOG_LEVEL','INFO').strip().upper()=='DEBUG' and performance['wall_ms']>2000:
         try:
             from .ocr.performance_deep.runtime_export import export as export_performance
@@ -425,7 +435,10 @@ def _process_route_body(data, profile, job_dir, rectify):
     with Image.open(BytesIO(data)) as photo:
         if photo.width * photo.height > 25_000_000: raise ValueError('Слишком большое изображение')
         rgb = ImageOps.exif_transpose(photo).convert('RGB')
+        reuse_png = (photo.format=='PNG' and photo.mode=='RGB' and not photo.info
+                     and data.endswith(bytes.fromhex('0000000049454e44ae426082')))
     image = cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
+    original_image = image
     cv2.setNumThreads(positive_int('OCR_OPENCV_THREADS', 2))
     debug_perf=get_debug()
     if debug_perf is not None:
@@ -443,6 +456,8 @@ def _process_route_body(data, profile, job_dir, rectify):
         start_header(image, training_mesh[0][0])
     capture = getattr(profile.publish, 'capture_grid', None)
     if capture is not None and training_mesh is not None:
+        if getattr(profile.publish,'file_images',False) is True:
+            profile.publish.receipt_mesh = training_mesh
         mapping = rect.info.get('cell_mesh', rect)
         capture(image, mapping.map_x, mapping.map_y, mapping.xs, mapping.ys,
                 rect.info.get('amount_polygon'))
@@ -511,9 +526,12 @@ def _process_route_body(data, profile, job_dir, rectify):
     ordinal_reader = verify_ordinals if setting('OCR_GRID_ORDINAL_CHECK','1') == '1' else None
     _grid_diag.complete()
     _route.finish_geometry()
-    preview = png(overlay)
-    (job_dir/'rectified.png').write_bytes(base64.b64decode(preview.split(',',1)[1]))
-    profile.publish({'preview_ready':True,'rectification':geometry['rectification']})
+    file_images = getattr(profile.publish,'file_images',False) is True
+    preview = None
+    if not file_images:
+        preview = png(overlay)
+        (job_dir/'rectified.png').write_bytes(base64.b64decode(preview.split(',',1)[1]))
+        profile.publish({'preview_ready':True,'rectification':geometry['rectification']})
     geo_s = time.perf_counter() - started
     ocr_start = time.perf_counter()
     geometry['columns'] = columns
@@ -553,6 +571,13 @@ def _process_route_body(data, profile, job_dir, rectify):
     from concurrent.futures import ThreadPoolExecutor
     map_path = job_dir/'rectification_map.npz'
     def prepare_files():
+        if file_images:
+            _save_png(job_dir/'rectified.png',overlay)
+            profile.publish({'preview_ready':True,'rectification':geometry['rectification']})
+            if reuse_png and image is original_image:
+                (job_dir/'original.png').write_bytes(data)
+            else:
+                _save_png(job_dir/'original.png',image)
         if training_mesh is not None:
             try:
                 np.savez(job_dir/'grid_mesh.npz', cells=training_mesh[0], amount=training_mesh[1])
@@ -560,7 +585,7 @@ def _process_route_body(data, profile, job_dir, rectify):
                 import logging
                 logging.exception('Could not save training mesh')
         np.savez_compressed(map_path, map_x=rect.map_x, map_y=rect.map_y)
-        return png(image)
+        return None if file_images else png(image)
     file_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='grid-output')
     original_png = file_pool.submit(prepare_files)
     from contextvars import copy_context
@@ -587,11 +612,15 @@ def _process_route_body(data, profile, job_dir, rectify):
             def read_footer_and_candidates():
                 footer_start = time.perf_counter()
                 bottom = table_source_bottom(rect,xs,ys)
-                footer_result = read_boxed_total(image, rect.info.get('amount_polygon'), bottom,
-                                                 deferred=deferred_total)
+                polygon = rect.info.get('amount_polygon')
+                footer_result = None
+                if adaptive_enabled and body_row_count<=4 and polygon is not None:
+                    footer_result = _short_boxed_total(image,polygon,bottom)
+                if footer_result is None:
+                    footer_result = read_boxed_total(image,polygon,bottom,deferred=deferred_total)
                 if footer_result is None:
                     footer_result = read_printed_footer(image, bottom, footer_guide=footer_focus_guide)
-                if footer_result.get('total') is not None:
+                if footer_result.get('total') is not None and not footer_result.get('tiny_box'):
                     profile.publish({'live_receipt_footer':str(footer_result['total'])})
                 footer_result['footer_read_ms'] = round((time.perf_counter()-footer_start)*1000,3)
                 if e4_enabled and not adaptive_enabled and setting('OCR_E4_FAST_GATE','1') != '1':
@@ -605,6 +634,14 @@ def _process_route_body(data, profile, job_dir, rectify):
                         integer_cnn='printed_total' not in columns and rect.info.get('amount_polygon') is not None
                         and setting('OCR_INTEGER_CNN','1') == '1'),
                 batch_size=positive_int('OCR_REC_BATCH_NUM',8), ordinal_reader=ordinal_reader)
+            if parallel_footer and parallel_footer.get('tiny_box'):
+                if not _box_matches_cells(readouts,body_row_count,parallel_footer['total']):
+                    from .ocr.engine import inference_lane
+                    with inference_lane('footer'):
+                        parallel_footer = read_boxed_total(image,rect.info['amount_polygon'],
+                            parallel_footer['y_bottom'],deferred=deferred_total)
+                if parallel_footer:
+                    profile.publish({'live_receipt_footer':str(parallel_footer['total'])})
             targeted_v5 = _verify_integer_reads(cell_requests, readouts, parallel_footer,
                 batch_stats, schedule_price, crop_map if adaptive_enabled else None)
             batch_stats['early_price_retries'] = sorted(price_retries)
@@ -1644,7 +1681,39 @@ def _confirm_boxed_total(footer, rows, deferred):
     return matches
 
 
-def read_boxed_total(image, polygon, bottom, *, deferred=None):
+def _box_matches_cells(readouts,count,total):
+    amount = Decimal(0)
+    for row in range(1,count+1):
+        q,p = (number(readouts[row,k]['text']) for k in ('quantity','price'))
+        if q is None or p is None or q<=0 or p<=0:
+            return False
+        amount += q*p
+    return amount==number(total)
+
+
+def _short_boxed_total(image,polygon,bottom):
+    """Reuse the idle second numeric session on short tables only."""
+    from .ocr import engine
+    model = 'v6_tiny_cyrillic_optional'
+    if ('extra_numeric',model) not in engine._models:
+        return None
+    with engine.inference_lane('extra_numeric'):
+        token = engine._NAME_MODEL.set(model)
+        try:
+            result = read_boxed_total(image,polygon,bottom,tiny=True)
+        except Exception as exc:
+            report_issue(source='footer',operation='tiny_box',kind='model_exception',
+                         error=exc,fallback='v5')
+            return None
+        finally:
+            engine._NAME_MODEL.reset(token)
+    if result:
+        result['tiny_box'] = True
+        result['attempts'][0]['model_id'] = model
+    return result
+
+
+def read_boxed_total(image, polygon, bottom, *, deferred=None, tiny=False):
     """Read the printed amount along its curved borders, without text detection."""
     if polygon is None or len(polygon)<4 or len(polygon)%2:
         return None
@@ -1665,7 +1734,7 @@ def read_boxed_total(image, polygon, bottom, *, deferred=None):
         # The column includes the entire amount. A second ink crop can discard
         # the thousands group when a space or a shadow splits the digits.
         line = read_line(crop)
-    if not line or line['confidence'] < .65:
+    if not line or line['confidence'] < (.92 if tiny else .65):
         return None
     value = number(line['text'])
     if value is None or value <= 0 or value.as_tuple().exponent < -2:

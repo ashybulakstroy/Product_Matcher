@@ -183,6 +183,32 @@ def test_near_number_only_triggers_review(monkeypatch):
     assert cell['text']==raw and cell['real40_review']
 
 
+@pytest.mark.parametrize('raw,alternate,expected', [
+    ('П1атрон на рель (мата1)','ПIатрон на рель (Матал)','Патрон на дрель (металл)'),
+    ('Патрон Само9ажимной 13 мм (Металл)','ПIатрон ОамоЗажимной 13 мм (металл)',
+     'Патрон Самозажимной 13 мм (металл)'),
+])
+def test_stray_digits_in_words_reuse_second_view(monkeypatch,raw,alternate,expected):
+    from App.ocr.receipt_lexicon import Lexicon
+    view = Mock(return_value=(alternate,.86,False))
+    monkeypatch.setattr(real40,'second_view',view)
+    primary = dict(text=raw,real40_raw=raw,confidence=.83,real40_review=True)
+    result = real40.fast_catalog_route(primary,Lexicon([expected]),object())
+    assert result['text']==expected and not result['real40_review']
+    assert result['real40_raw']==raw
+    view.assert_called_once()
+
+
+def test_embedded_digit_cannot_override_size_or_code():
+    from App.ocr.receipt_lexicon import Lexicon
+    name = 'Патрон Самозажимной 13 мм (металл)'
+    lex = Lexicon([name])
+    raw = name.replace('з','9')
+    for changed in ('10 мм','А13 мм','13 см'):
+        assert not real40._confirmed_word_digits(raw.replace('13 мм',changed),name,name,lex)
+    assert not real40._confirmed_word_digits(raw,name.replace('13','10'),name,lex)
+
+
 def test_fast_catalog_preserves_conflicting_length(monkeypatch):
     from App.ocr.receipt_lexicon import Lexicon
     raw='Кабель нагревающийся 90 м'

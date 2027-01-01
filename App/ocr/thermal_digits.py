@@ -86,6 +86,18 @@ def plain_digits(image, *, strict=False):
     ink=cv2.threshold(gray,0,255,cv2.THRESH_BINARY_INV|cv2.THRESH_OTSU)[1]
     components=cv2.connectedComponentsWithStats(ink)[2][1:]
     if strict:
+        # Tiny clipped grid specks may sit on a distant crop boundary.
+        # Keep every interior mark and anything near the digit baseline.
+        if len(components)>1:
+            x,y,w,h,area = components.T
+            edge = (x==0)|(y==0)|(x+w==ink.shape[1])|(y+h==ink.shape[0])
+            speck = edge & (area<=3) & (w<=3) & (h<=3)
+            digits = components[~speck]
+            if speck.any() and len(digits) and digits[:,3].min()>=16:
+                far = ((x+w<=digits[:,0].min()-8) |
+                       (x>=(digits[:,0]+digits[:,2]).max()+8) |
+                       (y+h<=digits[:,1].min()-8))
+                components = components[~(speck & far)]
         # Never silently drop punctuation, a sign, a border or a second line.
         if not 1 <= len(components) <= 7:
             return

@@ -284,14 +284,14 @@ def _fill_draft(items, sources, selections, warnings):
                    suggestion_score=product["score"], suggestion_method=product.get("match_method"),
                    suggestion_differences=[r for r in adjustment(row["source_name"], product["name"])[1]
                                            if "→" in r])
-        if product.get("match_method") in {"functional_analog", "category_analog"}:
+        if product.get("match_method") in {"functional_analog", "category_analog", "phonetic_fallback"}:
             row["documentary_analog"] = True
             row["suggestion_reasons"] = product.get("reasons", [])
             from .automatic_identity import conflicting_use
             if conflicting_use(row["source_name"], card["name"]):
                 row["suggestion_differences"].append("Отличается материал или назначение")
             for reason in row["suggestion_reasons"]:
-                if (reason.startswith(("Насадка", "Сливная арматура")) or "→" in reason
+                if (reason.startswith(("Насадка", "Сливная арматура", "Большое отклонение цены")) or "→" in reason
                         or "не подтверждено" in reason) and reason not in row["suggestion_differences"]:
                     row["suggestion_differences"].append(reason)
         if product.get("match_method") == "ai_matching":
@@ -358,6 +358,23 @@ def _fill_draft(items, sources, selections, warnings):
         quantity = Decimal(row["quantity"])
         if product and available(catalog_item(product["id"]), quantity):
             assign(row, product, quantity)
+
+    # Reserve all higher-priority choices before considering weak alternatives.
+    from .name_fallback import analogs_enabled
+    missing = [row for row in pending if not row.get("name")]
+    if (live and missing and analogs_enabled() and index.get("stock_terms")
+            and all(os.getenv(key,"1").lower() not in {"0","false","off"}
+                    for key in ("INVOICE_NAME_FALLBACK","INVOICE_V5_FALLBACK"))):
+        from .phonetic_fallback import allocate, search
+        alternatives = []
+        for row in missing:
+            quantity = Decimal(row["quantity"])
+            alternatives.append(search(sources[row["source_index"]],index,quantity,
+                                       lambda card: available(card,quantity),limit=max(10,len(missing))))
+        for row, product in zip(missing,allocate(alternatives)):
+            quantity = Decimal(row["quantity"])
+            if product and available(catalog_item(product["id"]),quantity):
+                assign(row,product,quantity)
 
 
 def build_generation(receipt, selections=None, suggest=False, database_id=None, *, vat_in_line_amounts=True, preserve_receipt_quantities=False):

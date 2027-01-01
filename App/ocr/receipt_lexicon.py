@@ -14,6 +14,12 @@ def unroll(text):
     return re.sub(r'(?<=[A-Za-zА-Яа-яЁё])-\s+(?=[A-Za-zА-Яа-яЁё,."])','',text)
 
 
+def catalog_spelling(text):
+    """Compare spelling without changing stored OCR or catalog display text."""
+    text = re.sub(r'(?<=\d)\s*(?:[хХxX×]\s*)+(?=\d)', 'x', text)
+    return ' '.join(text.casefold().split())
+
+
 def signature(text):
     # Digit sequences, dimension operators and explicit numeric punctuation.
     text=text.translate(FOLD)

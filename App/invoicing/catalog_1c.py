@@ -263,6 +263,8 @@ def _load_current(signature):
     result=_index(items, [], signature)
     result.update(stock_source='json', stock_as_of=data['stock_as_of'], database_id=data['database_id'],
                   snapshot_id=data['snapshot_id'])
+    from .phonetic_fallback import attach
+    attach(result)
     return result
 
 

@@ -380,9 +380,42 @@ def numeric_confusion(raw, reference):
             and codes(corrected) == codes(reference))
 
 
+def _confirmed_word_digits(raw, alternate, name, lex):
+    """Discard isolated false digits only inside long Cyrillic words."""
+    from rapidfuzz.distance import Levenshtein
+    from .receipt_lexicon import signature, codes, shape
+    words = [re.findall(r'\w+', s) for s in (raw, alternate, name)]
+    if not len(words[0]) == len(words[1]) == len(words[2]):
+        return False
+    def clean(m):
+        token = m[0]
+        if re.fullmatch(r'[А-Яа-яЁё]+[0-9][А-Яа-яЁё]*',token) and len(token)>=5:
+            return re.sub(r'\d','',token)
+        return token
+    corrected = re.sub(r'\w+',clean,raw)
+    if corrected==raw:
+        return False
+    for text in (corrected,alternate):
+        if signature(text)!=signature(name) or codes(text)!=codes(name):
+            return False
+    for first,second,target in zip(*words):
+        if first!=target and any(ch.isdigit() for ch in first) and not target.isalpha():
+            if shape(first)!=shape(target):
+                return False
+        limit = min(2,len(target)//3)
+        reference = shape(target.casefold())
+        if Levenshtein.distance(shape(second.casefold()),reference)>limit:
+            return False
+        if Levenshtein.distance(shape(first.casefold()),reference)>limit+int(any(c.isdigit() for c in first)):
+            return False
+    matches = lex.fast_candidates(alternate)
+    return bool(matches and matches[0][2]==name and matches[0][1]>=.75
+                and (len(matches)==1 or matches[0][1]-matches[1][1]>=.05))
+
+
 def fast_catalog_route(primary,lex,image=None,views=None):
     """Optional low-CPU path. A skipped retry does not imply automatic approval."""
-    from .receipt_lexicon import codes,signature,competing_number,shape
+    from .receipt_lexicon import codes,signature,competing_number,shape,catalog_spelling
     from rapidfuzz.fuzz import ratio
     raw=primary['real40_raw']
     if not raw:return None
@@ -421,7 +454,8 @@ def fast_catalog_route(primary,lex,image=None,views=None):
             # mandatory even when a second Real40 view supports its numbers.
             if word_confusion(raw,name):
                 cell.update(text=name,real40_confirmation='word')
-            elif image is not None and signature(raw)!=signature(name):
+            elif (image is not None and signature(raw)!=signature(name)
+                  and catalog_spelling(raw)!=catalog_spelling(name)):
                 numbers=signature(raw)[0]
                 target=signature(name)[0]
                 extra_zero=tuple(n for n in numbers if n!='0')==target
@@ -430,6 +464,14 @@ def fast_catalog_route(primary,lex,image=None,views=None):
                 mode='wide' if wide else 'border'
                 text,q,risk=second_view(image,mode)
                 if views is not None:views[mode]=(text,q,risk)
+                if (not risk and q>=.85 and score>=.75
+                        and (len(matches)==1 or score-matches[1][1]>=.05)
+                        and _confirmed_word_digits(raw,text,name,lex)):
+                    cell.update(text=name,real40_confirmation='word_digits',
+                                real40_secondary=text,real40_status='По справочнику',
+                                real40_review=False,text_review_required=False,text_review_reasons=[])
+                    cell.pop('real40_suggestion',None)
+                    return cell
                 if q>=.75 and signature(text)==signature(name) and compatible_codes(text,name):
                     if ratio(shape(text),shape(name))>=85:
                         cell.update(text=name,real40_confirmation=mode)

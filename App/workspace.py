@@ -200,6 +200,7 @@ class ReceiptPipeline:
             def capture_grid(*source):
                 job.table_source = source
             progress.capture_grid = capture_grid
+            progress.file_images = True
             header_future = None
             def start_header(image, bounds):
                 nonlocal header_future
@@ -242,10 +243,14 @@ class ReceiptPipeline:
                 raise ValueError('Товарные строки не найдены. Проверьте, что таблица видна на фото.')
             mesh = job.directory/'grid_mesh.npz'
             bounds=None
-            if mesh.exists():
-                with np.load(mesh) as z:
-                    grid=z['cells']
-                    amount=z['amount']
+            captured = getattr(progress,'receipt_mesh',None)
+            if captured is not None or mesh.exists():
+                if captured is not None:
+                    grid,amount = captured
+                else:
+                    with np.load(mesh) as z:
+                        grid=z['cells']
+                        amount=z['amount']
                 bounds=grid[0]
                 for asset in job.artifacts:
                     if asset['key']=='original':

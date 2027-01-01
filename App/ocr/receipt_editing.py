@@ -49,16 +49,117 @@ def _catalog_confirms_reading(cell, match, articles):
     from rapidfuzz.distance import Levenshtein
     raw = cell.get("real40_raw")
     best = match["best"]
-    if (not raw or len(articles) > 1 or (match.get("gap") or 0) < 5
+    if (not raw or len(articles) > 1
             or match.get("source") == "manual_mapping" or cell.get("real40_fallback")):
         return False
     name = best["name"]
+    if (match.get("gap") or 0) < 5:
+        # The displayed text may already have been corrected by Real40.
+        # Only an independent literal OCR match can override a small gap.
+        from .ocr_catalog_eval import normalize_name
+        def agrees(text):
+            return (normalize_name(text)==normalize_name(name)
+                    and signature(text)==signature(name) and codes(text)==codes(name))
+        return (match.get("status")=="exact_name" and best["score"]==100
+                and len(articles)==1 and not best.get("missing_query_numbers")
+                and not any(c["score"]==100 for c in match.get("top_matches",[])[1:])
+                and agrees(raw) and agrees(cell["text"])
+                and (not cell.get("real40_secondary") or agrees(cell["real40_secondary"])))
+    if raw == cell["text"] and match.get("status") in ("suggested", "exact_name"):
+        from .receipt_lexicon import catalog_spelling
+        if catalog_spelling(raw) == catalog_spelling(name):
+            return True
     if match.get("status") == "exact_name" and cell["text"] == name:
         return (signature(raw) == signature(name) and codes(raw) == codes(name)
                 and Levenshtein.normalized_similarity(shape(raw), shape(name)) >= .87)
     return (match.get("status") == "suggested" and raw == cell["text"]
             and best["score"] >= 95 and numeric_confusion(raw, name)
             and Levenshtein.distance(shape(raw), shape(name)) == 1)
+
+
+_CONNECTION = re.compile(r"(?<!\w)([мmп])\s*/\s*([мmп])(?!\w)", re.I)
+
+
+def _connection_choice(cell, match, threshold):
+    """Resolve close plumbing variants only from an explicit printed connection."""
+    from .receipt_lexicon import codes, signature
+    raw = cell.get("real40_raw")
+    if (not raw or cell.get("real40_fallback") or match.get("source")=="manual_mapping"
+            or match.get("status")!="review" or (match.get("gap") or 0)>=5):
+        return None
+    def connection(text):
+        pairs = _CONNECTION.findall(text.casefold().replace("m","м"))
+        return pairs[0] if len(pairs)==1 else None
+
+    observed = connection(raw)
+    if not observed or not re.search(r"[Øø]\s*\d",raw):
+        return None
+    if cell.get("real40_secondary") and connection(cell["real40_secondary"])!=observed:
+        return None
+    near = [c for c in match.get("top_matches",[])
+            if match["best"]["score"]-c["score"]<5]
+    if len(near)<2 or len(near)>=5 or any(not connection(c["name"]) for c in near):
+        return None
+    choices = [c for c in near if connection(c["name"])==observed]
+    if len(choices)!=1:
+        return None
+    candidate = choices[0]
+    name = candidate["name"]
+    if (candidate["score"]<max(90,threshold) or candidate.get("missing_query_numbers")
+            or signature(raw)!=signature(name) or codes(raw)!=codes(name)
+            or len({s.get("article") for s in candidate.get("sources",[]) if s.get("article")})!=1):
+        return None
+    # Keep the product, brand, size and handle description. Allow spelling
+    # noise in a final parenthesized list of supplier names only.
+    def core(text):
+        return " ".join(_CONNECTION.sub("@",text).casefold().split())
+    def main_text(text):
+        return re.sub(r"\s*\([^()]*,[^()]*\)\s*$","",core(text))
+    if main_text(raw)==main_text(name) and all(core(c["name"])==core(name) for c in near):
+        return candidate
+    return None
+
+
+def _full_name_choice(cell, match, threshold):
+    """Resolve a partial-search tie only when the complete OCR line agrees."""
+    from .receipt_lexicon import signature, codes
+    from .ocr_catalog_eval import normalize_name
+    from rapidfuzz.fuzz import ratio
+
+    raw = cell.get("real40_raw")
+    best = match["best"]
+    candidates = match.get("top_matches") or []
+    if (not raw or cell.get("real40_fallback") or match.get("source")=="manual_mapping"
+            or match.get("status")!="review" or (match.get("gap") or 0)>=5
+            or best["score"]<threshold or best.get("missing_query_numbers")
+            or len(candidates)<2 or candidates[0]!=best):
+        return None
+    name = best["name"]
+    if (signature(raw)!=signature(name) or codes(raw)!=codes(name)
+            or len({s["article"] for s in best.get("sources",[]) if s.get("article")})!=1):
+        return None
+    query, target = normalize_name(raw), normalize_name(name)
+    if normalize_name(cell["text"])!=query or (cell.get("real40_secondary")
+            and normalize_name(cell["real40_secondary"])!=query):
+        return None
+    # Keep the product and descriptive words intact. Permit OCR noise in
+    # one interior word, never a number or a short code.
+    left, right = query.split(), target.split()
+    if len(left)!=len(right) or len(left)<3 or left[0]!=right[0] or left[-1]!=right[-1]:
+        return None
+    changes = [(a,b) for a,b in zip(left,right) if a!=b]
+    if len(changes)>1:
+        return None
+    if changes:
+        a,b = changes[0]
+        if (min(len(a),len(b))<5 or not a.isalpha() or not b.isalpha()
+                or a[:2]!=b[:2] or ratio(a,b)<60):
+            return None
+    score = ratio(query,target)
+    runner = max(ratio(query,normalize_name(c["name"])) for c in candidates[1:])
+    if score>=threshold and score-runner>=5:
+        return best
+    return None
 
 
 def initialize_row(row, threshold=87):
@@ -70,10 +171,22 @@ def initialize_row(row, threshold=87):
     row.setdefault("match_review_reason", row.get("review_reason", ""))
     best = (row.get("match") or {}).get("best")
     if row["kind"] == "product" and best and not row.get("matching_applied"):
+        cell=row['cells']['name']
+        choice = _connection_choice(cell,row["match"],threshold)
+        decision = "connection"
+        if not choice:
+            choice = _full_name_choice(cell,row["match"],threshold)
+            decision = "full_name"
+        if choice:
+            best = choice
+            row["match"] = dict(row["match"],best=best,status="suggested",decision=decision)
+            row.update(similarity=best["score"],match_review_reason="")
+            cell.update(text=best["name"],real40_review=False,real40_confirmation=decision,
+                        real40_status="По справочнику",text_review_required=False,text_review_reasons=[])
+            cell.pop("real40_suggestion",None)
         articles = sorted({source["article"] for source in best.get("sources", []) if source.get("article")})
         row["articles"] = articles
         accepted = best["score"] >= threshold
-        cell=row['cells']['name']
         if (accepted and (cell.get("real40_review") or cell["text"] != best["name"])
                 and _catalog_confirms_reading(cell, row["match"], articles)):
             cell.update(text=best["name"], real40_review=False,

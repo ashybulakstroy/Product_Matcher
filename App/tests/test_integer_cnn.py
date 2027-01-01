@@ -13,6 +13,25 @@ def glyph():
     return image
 
 
+def test_strict_digits_ignore_only_distant_boundary_specks():
+    image = glyph()
+    image[7:9,-1] = 0
+    assert len(list(thermal_digits.plain_digits(image,strict=True)))==1
+    for y,x in [(24,13),(7,0),(7,25)]:
+        marked = image.copy()
+        marked[y,x] = 0
+        assert not list(thermal_digits.plain_digits(marked,strict=True))
+
+
+def test_short_box_requires_complete_arithmetic():
+    cells = {(1,'quantity'):dict(text='2'),(1,'price'):dict(text='26000'),
+             (2,'quantity'):dict(text='8320'),(2,'price'):dict(text='1')}
+    assert pipeline._box_matches_cells(cells,2,'60320.00')
+    assert not pipeline._box_matches_cells(cells,2,'6032.00')
+    cells[2,'price']['text']=''
+    assert not pipeline._box_matches_cells(cells,2,'60320.00')
+
+
 def test_integer_filter_rejects_decimal_touching_digits_and_second_line():
     decimal, joined, multiline = glyph(), glyph(), glyph()
     decimal[23:26, 13:15] = 0

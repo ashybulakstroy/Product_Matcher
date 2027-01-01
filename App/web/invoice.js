@@ -211,7 +211,9 @@ function renderRow(item,index){
   semanticButton.addEventListener('click',()=>runSearch(true));
   analogButton.addEventListener('click',()=>runSearch(true,true));
   if(item.documentary_analog&&!INV.picks.has(rowKey)){
-    const note=node('small','inv-choice-hint','Документальный аналог · проверьте соответствие');
+    const note=node('small','inv-choice-hint',item.suggestion_method==='phonetic_fallback'
+      ?'Резервный подбор · проверьте назначение и единицу'
+      :'Документальный аналог · проверьте соответствие');
     note.title=(item.suggestion_reasons||[]).join(' · ');
     body.append(note);
   }
