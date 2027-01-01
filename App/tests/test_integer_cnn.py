@@ -49,3 +49,25 @@ def test_recheck_only_cnn_cells(monkeypatch, footer, accepted):
     pipeline._verify_integer_reads(cells, values, footer, stats, None)
     assert values[1, 'quantity']['text'] == ('2' if accepted else '3')
     assert stats['cnn_verified' if accepted else 'cnn_rechecked'] == 1
+
+
+@pytest.mark.parametrize('total,accepted', [('600',True),('601',False)])
+def test_partial_check_requires_exact_total(monkeypatch,total,accepted):
+    cells = [SimpleNamespace(row_id=i,column_id=f) for i in range(1,4)
+             for f in ('quantity','price')]
+    values = {(c.row_id,c.column_id):dict(model_id='thermal_cnn',
+              text='2' if c.column_id=='quantity' else '100') for c in cells}
+    values[2,'quantity'] = dict(model_id='tiny',text='00')
+    def collect(crops):
+        assert set(crops)=={(2,'quantity')}
+        return dict(attempted=set(crops),errors=[],observations=[
+            dict(row_id=2,field='quantity',text='2',confidence=.99)])
+    monkeypatch.setattr(pipeline,'collect_v5_candidates',collect)
+    monkeypatch.setattr(pipeline,'read_cells',lambda *args,**kw:({},{}))
+    stats = {}
+    evidence = pipeline._verify_integer_reads(cells,values,
+        dict(total=total,boxed=True,lines=[dict(confidence=.95)]),
+        stats,None,dict.fromkeys(values,object()))
+    assert bool(evidence)==accepted
+    assert stats['cnn_verified' if accepted else 'cnn_rechecked']==5
+    assert values[2,'quantity']['text']=='00'

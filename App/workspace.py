@@ -26,6 +26,39 @@ def _search_name(text):
     return _worker_catalog._automatic_match(text)
 
 
+def confirm_compact_name(cell, match, matcher, crop):
+    """Check uncertain spelling on a wider crop without changing product numbers."""
+    from .ocr.real40 import second_view
+    from .ocr.receipt_lexicon import signature, codes
+    from .ocr.receipt_editing import _catalog_confirms_reading
+    from .ocr.catalog_retry import confident
+    best = match.get('best') or {}
+    name = best.get('name')
+    raw = cell.get('real40_raw')
+    articles = {s['article'] for s in best.get('sources',[]) if s.get('article')}
+    if (not raw or not name or len(articles)>1 or cell.get('real40_fallback')
+            or match.get('source')=='manual_mapping' or best['score']<PASS_SIMILARITY
+            or not match.get('gap') or signature(raw)!=signature(name)
+            or codes(raw)!=codes(name) or _catalog_confirms_reading(cell,match,articles)):
+        return match
+    try:
+        image = crop()
+        if image is None:
+            return match
+        text, quality, risk = second_view(image,'wide')
+        if risk or quality<.85 or signature(text)!=signature(name) or codes(text)!=codes(name):
+            return match
+        check = matcher.match(text)
+        if (check.get('source')!='manual_mapping' and confident(check,90)
+                and check['best']['name']==name):
+            cell.update(real40_secondary=text, real40_review=False,
+                        real40_confirmation='compact_wide', real40_status='По справочнику',
+                        text_review_required=False, text_review_reasons=[])
+    except Exception:
+        logging.exception('Optional compact grid name verification failed')
+    return match
+
+
 class ReceiptPipeline:
     def __init__(self, knowledge=None, *, split_product_rows=True):
         self.collector = None
@@ -274,6 +307,9 @@ class ReceiptPipeline:
                         if not confident(match,PASS_SIMILARITY):
                             cell.update(real40_review=True,text_review_required=True,
                                         text_review_reasons=['real40_catalog_unconfirmed'])
+                    if (real40_done and cell.get('real40_review') and
+                            receipt.get('geometry',{}).get('routing',{}).get('fastest_decision')=='compact_geometry'):
+                        match = confirm_compact_name(cell,match,matcher,lambda: name_crop(r))
                     if not real40_done and not cell.get('real40_review'):
                         match=retry_name(cell,match,matcher,PASS_SIMILARITY,lambda: name_crop(r))
                 best=match['best'] or {}

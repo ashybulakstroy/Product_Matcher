@@ -42,6 +42,25 @@ def money(value):
         return format(value.quantize(CENT, rounding=ROUND_HALF_UP), ".2f")
 
 
+def _catalog_confirms_reading(cell, match, articles):
+    """Check the original OCR before trusting an already corrected spelling."""
+    from .receipt_lexicon import shape, signature, codes
+    from .real40 import numeric_confusion
+    from rapidfuzz.distance import Levenshtein
+    raw = cell.get("real40_raw")
+    best = match["best"]
+    if (not raw or len(articles) > 1 or (match.get("gap") or 0) < 5
+            or match.get("source") == "manual_mapping" or cell.get("real40_fallback")):
+        return False
+    name = best["name"]
+    if match.get("status") == "exact_name" and cell["text"] == name:
+        return (signature(raw) == signature(name) and codes(raw) == codes(name)
+                and Levenshtein.normalized_similarity(shape(raw), shape(name)) >= .87)
+    return (match.get("status") == "suggested" and raw == cell["text"]
+            and best["score"] >= 95 and numeric_confusion(raw, name)
+            and Levenshtein.distance(shape(raw), shape(name)) == 1)
+
+
 def initialize_row(row, threshold=87):
     row.setdefault("name", row["cells"]["name"]["text"])
     row.setdefault("name_confirmed", False)
@@ -55,6 +74,12 @@ def initialize_row(row, threshold=87):
         row["articles"] = articles
         accepted = best["score"] >= threshold
         cell=row['cells']['name']
+        if (accepted and (cell.get("real40_review") or cell["text"] != best["name"])
+                and _catalog_confirms_reading(cell, row["match"], articles)):
+            cell.update(text=best["name"], real40_review=False,
+                        real40_confirmation="catalog", real40_status="По справочнику",
+                        text_review_required=False, text_review_reasons=[])
+            cell.pop("real40_suggestion", None)
         if cell.get('real40_review'):
             accepted=False
         if cell.get('real40_raw') and accepted:

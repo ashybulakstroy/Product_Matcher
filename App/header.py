@@ -85,4 +85,25 @@ def header_text(image, grid):
         text = "\n".join(parts)
         if order.search(text):
             return text
+    # On a curled receipt the centered order and left-aligned date may
+    # overlap vertically. Separate their projections before full detection.
+    def region_bands(left, right):
+        active = np.flatnonzero(ink[:,left:right].sum(axis=1)>16)
+        return [(y,end) for y,end in _header_bands(active,3)
+                if y>=60 and 16<=end-y<=45]
+
+    dates = region_bands(10,220)
+    for y,end in reversed(region_bands(125,530)):
+        adjacent = [(a,b) for a,b in dates if -8<=a-end<=24 and b>end]
+        if len(adjacent)!=1:
+            continue
+        label = read_line(roi[y-5:end+5,125:530]) or {}
+        title = label.get('text') or ''
+        if (label.get('confidence',0)>=.90 and parse_order(title)
+                and ORDER.search(title)):
+            a,b = adjacent[0]
+            stamp = read_line(roi[a-5:b+5,10:220]) or {}
+            if stamp.get('confidence',0)>=.90 and parse_date(stamp.get('text') or ''):
+                return title+'\n'+stamp['text']
+        break
     return "\n".join(line["text"] for line in read_full(roi))

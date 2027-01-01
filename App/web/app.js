@@ -392,8 +392,18 @@ function makeReceiptRow(row,ordinal){
   const name=row.name??row.cells.name.text;
   description.append(node('div','item-name',row.kind==='tax'&& !/[нН][дД][сС]/.test(name)?'НДС':name||kindNames[row.kind]||'—'));
   if(row.kind==='product'){
-    if(row.cells.name.real40_review&&!row.name_confirmed)description.append(node('strong','r40-alert','Проверьте цифры и артикул'));
-    if(row.cells.name.real40_suggestion&&!row.name_confirmed)description.append(node('div','item-reference','Вариант резерва из справочника · '+row.cells.name.real40_suggestion));
+    if(row.needs_name_review&&!row.name_confirmed){
+      const candidate=row.match?.best?.name||row.cells.name.real40_suggestion;
+      const numbers=text=>text?.match(/[Øø]?\d+(?:[.,/]\d+)*|[½¼¾]/g)||[];
+      const observed=numbers(name), reference=numbers(candidate);
+      const mismatch=observed.findIndex((v,i)=>v!==reference[i]);
+      let reason=candidate?'Уточните товар':'Товар не найден в справочнике';
+      if(candidate&&observed.length===reference.length&&mismatch>=0)
+        reason='В чеке '+observed[mismatch]+' · в справочнике '+reference[mismatch];
+      else if(row.articles?.length>1)reason='Выберите артикул из '+row.articles.length;
+      description.append(node('strong','r40-alert',reason));
+      if(candidate&&candidate!==name)description.append(node('div','item-reference','Торгсофт · '+candidate));
+    }
     const debug=node('div','receipt-debug debug-only');
     if(row.cells.name.real40_raw)debug.append(node('span','item-reference','Real40 · '+row.cells.name.real40_raw+(row.cells.name.real40_fallback?' · резерв '+row.cells.name.real40_fallback:'')));
     debug.append(node('span','item-reference','OCR: '+row.cells.name.text));

@@ -28,7 +28,8 @@ def _check_text(text):
 
 @_deep_timed("totals", "App/ocr/experiment_footer.py:scan_footer")
 def scan_footer(image, y_bottom, current_total, current_sum, *, read_line=None,
-                read_full=None, always_check=True, max_probes=6, model_pool=None):
+                read_full=None, always_check=True, max_probes=6, model_pool=None,
+                confirm_total=None):
     """At least one original-pixel cross-check; deeper only on uncertainty.
 
     Never return a replacement total; return only independently OCR-observed
@@ -83,6 +84,12 @@ def scan_footer(image, y_bottom, current_total, current_sum, *, read_line=None,
             result.append({'strategy':strategy,'total':None,
                 'error':f'{type(exc).__name__}: {exc}',
                 'wall_ms':round((perf_counter()-start)*1000,3)})
+        if (len(result)==2 and confirm_total and result[0].get('total')
+                and result[0]['total']==result[1].get('total')
+                and min(a.get('confidence') or 0 for a in result)>=.80
+                and max(a.get('confidence') or 0 for a in result)>=.90
+                and confirm_total(result)):
+            return result
     variants={x['total'] for x in result if x.get('total') is not None}
     if mismatch or (variants and (current is None or variants!={str(current)})):
         if len(result)<max_probes:

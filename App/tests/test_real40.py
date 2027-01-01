@@ -207,6 +207,31 @@ def test_numeric_conflict_reuses_alternate_view(monkeypatch):
     view.assert_called_once()
 
 
+@pytest.mark.parametrize('raw,name', [
+    ('Locie 16о m', 'Loctite 160 m'),
+    ('Муфта ØЗ2', 'Муфта Ø32'),
+    ('Труба 1б мм', 'Труба 16 мм'),
+    ('Труба 1В мм', 'Труба 18 мм'),
+    ('Газ0вый ключ 2', 'Газовый ключ 2'),
+])
+def test_fast_catalog_lookalikes(raw,name):
+    from App.ocr.receipt_lexicon import Lexicon
+    primary=dict(text=raw,real40_raw=raw,confidence=.86,real40_review=True)
+    cell=real40.fast_catalog_route(primary,Lexicon([name]))
+    assert cell['text']==name and cell['real40_raw']==raw
+    assert not cell['real40_review'] and not cell['text_review_required']
+
+
+def test_fast_catalog_ambiguous_number():
+    from App.ocr.receipt_lexicon import Lexicon
+    raw='Loctite 16о m'
+    primary=dict(text=raw,real40_raw=raw,confidence=.86,real40_review=True)
+    lex=Lexicon(['Loctite 160 m','Loctite 168 m'])
+    assert real40.fast_catalog_route(primary,lex)['real40_review']
+    assert not real40.numeric_confusion('Loctite 16о m','Loctite 180 m')
+    assert not real40.numeric_confusion('Ключ A16о','Ключ A160')
+
+
 def test_fast_catalog_skips_backup_and_keeps_review(monkeypatch):
     from App.ocr.receipt_lexicon import Lexicon
     monkeypatch.setenv('OCR_REAL40_FAST_CATALOG','1')

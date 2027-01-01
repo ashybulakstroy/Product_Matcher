@@ -46,7 +46,46 @@ def number(text):
     return parse_number(text)
 
 
-def _verify_integer_reads(cells, readouts, footer, stats, on_price):
+def _check_partial_integers(cells, readouts, footer, crops):
+    """Recheck only missing numbers before discarding the entire CNN batch."""
+    if not (footer and footer.get('boxed') and crops and
+            (footer.get('lines') or [{}])[0].get('confidence',0)>=.90):
+        return None
+    values = {}
+    missing = {}
+    for cell in cells:
+        if cell.column_id not in ('quantity','price'):
+            continue
+        key = cell.row_id, cell.column_id
+        value = number(readouts[key]['text'])
+        if value is None or value<=0:
+            if key not in crops or readouts[key].get('model_id')=='thermal_cnn':
+                return None
+            missing[key] = crops[key]
+        else:
+            values[key] = value
+    if not 1<=len(missing)<=10:
+        return None
+    evidence = collect_v5_candidates(missing)
+    if evidence['errors']:
+        return None
+    for obs in evidence['observations']:
+        key = obs['row_id'],obs['field']
+        value = number(obs['text'])
+        if (key not in missing or not value or value<=0 or (obs.get('confidence') or 0)<.55
+                or (key[1]=='price' and value!=value.to_integral_value())
+                or (key in values and values[key]!=value)):
+            return None
+        values[key] = value
+    if not missing.keys() <= values.keys():
+        return None
+    total = sum(q*values[r,'price'] for (r,f),q in values.items() if f=='quantity')
+    # No edits here. The regular E4/VAT validation still has to accept each
+    # replacement based on observed evidence before updating the receipt.
+    return evidence if total==number(footer['total']) else None
+
+
+def _verify_integer_reads(cells, readouts, footer, stats, on_price, crops=None):
     """Require an independently printed total before retaining CNN integers."""
     selected = [c for c in cells if c.column_id in ('quantity','price') and
                 readouts[c.row_id,c.column_id].get('model_id') == 'thermal_cnn']
@@ -65,6 +104,11 @@ def _verify_integer_reads(cells, readouts, footer, stats, on_price):
         if expected == amount and footer.get('boxed'):
             stats['cnn_verified'] = len(selected)
             return
+    if crops and len(selected)>3:
+        evidence = _check_partial_integers(cells,readouts,footer,crops)
+        if evidence:
+            stats.update(cnn_verified=len(selected),cnn_targeted=len(evidence['attempted']))
+            return evidence
     from .ocr.engine import inference_lane
     start = time.perf_counter()
     with inference_lane('table_numeric'):
@@ -523,6 +567,8 @@ def _process_route_body(data, profile, job_dir, rectify):
     from functools import partial
     price_context = copy_context()
     price_retries = {}
+    price_evidence = {}
+    targeted_v5 = None
     # Use the existing output worker once encoding is done. Its caller context
     # selects the original V5 session, not the numeric worker's Tiny session.
     def read_original_price(idx):
@@ -559,7 +605,8 @@ def _process_route_body(data, profile, job_dir, rectify):
                         integer_cnn='printed_total' not in columns and rect.info.get('amount_polygon') is not None
                         and setting('OCR_INTEGER_CNN','1') == '1'),
                 batch_size=positive_int('OCR_REC_BATCH_NUM',8), ordinal_reader=ordinal_reader)
-            _verify_integer_reads(cell_requests, readouts, parallel_footer, batch_stats, schedule_price)
+            targeted_v5 = _verify_integer_reads(cell_requests, readouts, parallel_footer,
+                batch_stats, schedule_price, crop_map if adaptive_enabled else None)
             batch_stats['early_price_retries'] = sorted(price_retries)
         else:
             if ordinal_reader:
@@ -627,6 +674,8 @@ def _process_route_body(data, profile, job_dir, rectify):
         if number(cells['price']['text']) is None:
             future = price_retries.get(idx)
             observed = future.result() if future is not None else read_original_price(idx)
+            if observed and observed['confidence']>=.85 and number(observed['text']) is not None:
+                price_evidence[idx] = observed['text']
             if observed and observed['confidence']>=.9 and number(observed['text']) is not None:
                 cells['price'].update(**observed,strategy='uncropped_price',model_id='v5_cyrillic_mobile')
         if not str(cells['quantity'].get('text') or '').strip():
@@ -746,7 +795,9 @@ def _process_route_body(data, profile, job_dir, rectify):
         y_bottom = max(y_bottom, recovered_tax_bottom)
     if parallel_footer and parallel_footer.get('boxed'):
         # Confirm an independent OCR observation against the complete line sum.
-        if not _confirm_boxed_total(parallel_footer, rows, deferred_total):
+        if _prices_support_footer(rows, price_evidence, parallel_footer):
+            parallel_footer['attempts'][0]['supported_by_price_reads'] = True
+        elif not _confirm_boxed_total(parallel_footer, rows, deferred_total):
             parallel_footer = None
     if parallel_footer is None or parallel_footer['y_bottom'] != y_bottom:
         footer_result = read_printed_footer(image, y_bottom, rows, footer_guide=footer_focus_guide)
@@ -855,17 +906,27 @@ def _process_route_body(data, profile, job_dir, rectify):
     if fractional_price_keys:
         geometry['fractional_price_check'] = {'rows':[key[0] for key in fractional_price_keys]}
     # Read only problematic numeric cells first. E4 reuses these exact observations.
-    first_v5 = (parallel_footer or {}).get('numeric_candidates')
+    first_v5 = (parallel_footer or {}).get('numeric_candidates') or targeted_v5
     confirmed_v5 = set()
     if e4_enabled:
         targets = [(r['row_id'], field) for r in rows for field in ('quantity','price','printed_total')
                    if (r['row_id'], field) in crop_map and (r['row_id'], field) not in thermal_keys
                    and not r['cells'][field].get('user_verified')
-                   and parse_number(r['cells'][field].get('text')) is None][:3]
+                   and (parse_number(r['cells'][field].get('text')) is None or
+                        (r['kind']=='product' and field=='quantity' and
+                         parse_number(r['cells'][field].get('text')) == 0))][:10]
         if targets or fractional_price_keys:
             profile.phase('V5: проверка проблемных цифр')
             if first_v5 is None:
                 first_v5 = collect_v5_candidates({k:crop_map[k] for k in targets + fractional_price_keys})
+            elif targeted_v5:
+                remaining = {k:crop_map[k] for k in targets + fractional_price_keys
+                             if k not in first_v5['attempted']}
+                if remaining:
+                    extra = collect_v5_candidates(remaining)
+                    first_v5['attempted'].update(extra['attempted'])
+                    for group in ('observations','errors'):
+                        first_v5[group].extend(extra[group])
             confirmed_v5 = _confirmed_v5(rows, first_v5, targets + fractional_price_keys,
                                          total, footer_attempts, vat_rate)
             geometry['v5_first'] = dict(checked=targets + fractional_price_keys,
@@ -993,13 +1054,13 @@ def _process_route_body(data, profile, job_dir, rectify):
                     processing_log.append({'type':'operation','stage':'E4 предварительный результат',
                         'message':f'Первый согласованный снимок сохранён через {adaptive_info["first_elapsed_ms"]:.0f} мс; полная проверка продолжается.'})
                 try:
-                    suspicious = prioritize_suspects(rows, crop_map,
-                        limit=positive_int('OCR_E4_TARGETED_MAX_PROBES',4))
+                    probe_limit = positive_int('OCR_E4_TARGETED_MAX_PROBES',max(4,len(targets)))
+                    suspicious = prioritize_suspects(rows, crop_map,limit=probe_limit)
                     early_scan = adaptive_collect(rows, book, crop_map, vat_rate,
                         numeric_candidates, publish_first_matrix,
                         max_nodes=positive_int('OCR_E4_ADAPTIVE_MAX_NODES',2500),
-                        priority_keys=sorted(confirmed_v5) + [k for k in suspicious if k not in confirmed_v5],
-                        max_probes=(positive_int('OCR_E4_TARGETED_MAX_PROBES',4)
+                        priority_keys=list(dict.fromkeys(sorted(confirmed_v5) + targets + suspicious)),
+                        max_probes=(probe_limit
                                     if setting('OCR_E4_TARGETED_FIRST','1')=='1'
                                     else None))
                     collected = early_scan['collected']
@@ -1131,8 +1192,20 @@ def _process_route_body(data, profile, job_dir, rectify):
                             if original_numeric_cache.bytes+crop.nbytes<=original_numeric_cache.max_bytes:
                                 original_numeric_cache.crops[key]=crop.copy()
                                 original_numeric_cache.bytes+=crop.nbytes
+                def confirm_footer_pair(attempts):
+                    from copy import deepcopy
+                    from .ocr.e4_adaptive_early import eligible_first_result
+                    probe = deepcopy(book)
+                    for attempt in attempts:
+                        probe.add_footer(attempt['total'], attempt['confidence'],
+                                         attempt['strategy'], model=attempt['model'])
+                    trial = solve_matrix(rows, probe, vat_rate,
+                        max_nodes=positive_int('OCR_E4_ADAPTIVE_MAX_NODES',2500))
+                    return eligible_first_result(trial, rows, probe)
+
                 footer_variant_attempts = scan_footer(
                     image, y_bottom, total, audit_sum,
+                    confirm_total=confirm_footer_pair,
                     read_line=read_line, read_full=read_full,
                     # A confident source OCR footer equal to the primary
                     # mathematical total needs no further duplicate OCR.
@@ -1520,6 +1593,28 @@ def _check_total_variants(variants, best, value, attempts, deferred=None):
             break
 
 
+def _prices_support_footer(rows, evidence, footer):
+    """Keep an observed boxed total. Never replace prices before E4 checks."""
+    from .ocr.e5_single_pass import math_confirms
+    if not evidence or not any(row['kind']=='tax' for row in rows):
+        return False
+    trial = []
+    target = None
+    for row in rows:
+        cells = row['cells']
+        if row['kind']=='product' and number(cells['price']['text']) is None:
+            rid = row['row_id']
+            value = number(evidence.get(rid))
+            if not value or value<0 or value!=value.to_integral_value():
+                return False
+            target = rid, 'price', evidence[rid]
+            cells = dict(cells, price=dict(cells['price'],text=evidence[rid]))
+        trial.append(dict(row,cells=cells))
+    return target is not None and math_confirms(
+        trial,*target,printed_total=footer['total'],footer_attempts=footer['attempts'],
+        vat_rate=setting('OCR_VAT_RATE_PERCENT','16'),parse=number)
+
+
 def _confirm_boxed_total(footer, rows, deferred):
     value = Decimal(footer['total'])
     crop = footer.pop('_verification_crop', None)
@@ -1768,6 +1863,29 @@ def table_source_bottom(rect, xs, ys):
 def _confirmed_v5(rows, collected, keys, total, attempts, vat_rate):
     from .ocr.e5_single_pass import math_confirms
     confirmed = set()
+    # Skip duplicate E5 reads only when a full set of independent observations
+    # agrees with the printed footer, line totals and VAT. E4 still decides edits.
+    if len(keys) > 1 and not collected.get('errors'):
+        values = {}
+        for item in collected['observations']:
+            key = item['row_id'], item['field']
+            if key not in keys:
+                continue
+            value = parse_number(item['text'])
+            if (not value or value < 0 or (item.get('confidence') or 0) < .95
+                    or (key[1]=='price' and value != value.to_integral_value())
+                    or (key in values and values[key] != value)):
+                break
+            values[key] = value
+        else:
+            if len(values) == len(keys):
+                trial = [dict(row, cells={
+                    field: dict(cell, text=str(values[row['row_id'],field]))
+                    if (row['row_id'],field) in values else cell
+                    for field,cell in row['cells'].items()}) for row in rows]
+                if math_confirms(trial, *keys[0], str(values[keys[0]]), printed_total=total,
+                                 footer_attempts=attempts, vat_rate=vat_rate, parse=parse_number):
+                    return set(keys)
     for item in collected['observations']:
         key = item['row_id'], item['field']
         if key not in keys:

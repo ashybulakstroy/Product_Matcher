@@ -143,11 +143,19 @@ def _ordinal_variants(image):
 
 
 def reread_ordinals(observations, crops, read, *, threshold=.85):
+    # Keep the first pass intact for diagnostics. OCR readers return text,
+    # whereas only the retry variants used to populate the numeric value.
+    observations = dict(observations)
+    initial = classify_sequence(observations)
+    bad = {item['row'] for item in initial['mismatches'] + initial['unknown']}
+    offsets = [item['offset'] for item in initial['mismatches']]
+    shifted = initial['consistent_shift'] or len(set(offsets)) < len(offsets)
+    nearby = {n+d for n in bad for d in (-1,0,1)}
     attempts = []
     for row, item in observations.items():
         expected = int(row)
-        value = item.get('value')
-        if value == expected:
+        if not shifted and (expected not in nearby or
+                (expected not in bad and float(item.get('confidence') or 0)>=threshold)):
             continue
         crop = crops.get(row)
         if crop is None:
@@ -172,6 +180,7 @@ def reread_ordinals(observations, crops, read, *, threshold=.85):
             observations[row] = {**observations[row], **chosen, 'reread': True}
     report = classify_sequence(observations)
     report['observations'] = observations
+    report['reread_scope'] = 'full' if shifted else 'local'
     report['reread_attempts'] = attempts
     return report
 

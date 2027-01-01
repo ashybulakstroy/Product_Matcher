@@ -341,6 +341,30 @@ def _short_grid(im, box, segmenter, reason):
     return result
 
 
+def _compact_geometry(im, box):
+    """Recover a vertically shifted detector box from complete horizontal rules."""
+    x,y,u,v = box
+    width = u-x
+    if width < 180 or not .22*width < v-y < .46*width:
+        return
+    l,_,r,_ = pipeline.area_for_table(im,dict(xyxy=box))[0]
+    t,b = max(0,int(y-.45*width)),min(len(im),int(v+.45*width))
+    gray = cv2.cvtColor(im[t:b,l:r],cv2.COLOR_BGR2GRAY)
+    ink = cv2.adaptiveThreshold(gray,255,cv2.ADAPTIVE_THRESH_MEAN_C,cv2.THRESH_BINARY_INV,15,5)
+    contours = cv2.findContours(_strokes(ink),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)[0]
+    lines = [(l+p,t+q,l+p+w,t+q+h) for p,q,w,h in map(cv2.boundingRect,contours)
+             if w>.75*width and h<.08*width]
+    if len(lines)<4:
+        return
+    left,top,right,bottom = zip(*lines)
+    if max(np.ptp(left),np.ptp(right))>.08*width or max(bottom)-min(top)>.9*width:
+        return
+    bounds = [min(left),min(top),max(right),max(bottom)]
+    result = _candidate(im,[dict(xyxy=bounds)],{"start":time.perf_counter()})
+    if result and result["row_count"] == len(lines)-1:
+        return result
+
+
 def improved(im, box, *, prefetch=None, segmenter=None, template_lookup=None):
     angles = [] if 0 < box[3]-box[1] < box[2]-box[0] else None
     tops = []
@@ -350,6 +374,9 @@ def improved(im, box, *, prefetch=None, segmenter=None, template_lookup=None):
             prefetch(paper=True)
         e = rails(im, box, expanded=True, angles=angles, tops=tops)
     if e is None:
+        compact = _compact_geometry(im,box)
+        if compact:
+            return compact, "compact_geometry"
         short = _short_grid(im,box,segmenter,"no_rails")
         if short:
             return short, "short_unet"

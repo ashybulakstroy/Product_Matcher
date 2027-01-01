@@ -369,6 +369,17 @@ def compatible_codes(text,reference):
                  and a[len(b):].isalpha()) for a,b in zip(observed,expected))
 
 
+def numeric_confusion(raw, reference):
+    """Allow one lookalike inside a number, preserving actual digits and codes."""
+    from .receipt_lexicon import signature, codes
+    digits = str.maketrans('ОоOoЗзбВB', '000033688')
+    corrected = re.sub(r'(?<![^\WØø])(?=\d|.\d|./\d)\d*[ОоOoЗзбВB]\d*(?!\w)',
+                       lambda m: m[0].translate(digits), raw)
+    return (sum(a != b for a, b in zip(raw, corrected)) == 1
+            and signature(corrected) == signature(reference)
+            and codes(corrected) == codes(reference))
+
+
 def fast_catalog_route(primary,lex,image=None,views=None):
     """Optional low-CPU path. A skipped retry does not imply automatic approval."""
     from .receipt_lexicon import codes,signature,competing_number,shape
@@ -385,6 +396,15 @@ def fast_catalog_route(primary,lex,image=None,views=None):
         _,score,name=matches[0]
         cell['real40_similarity']=round(score,4)
         unique=len(matches)==1 or score-matches[1][1]>=.03
+        if unique and signature(raw)!=signature(name):
+            confirmation = ('numeric' if numeric_confusion(raw,name) else
+                            'word' if word_confusion(raw,name) else None)
+            if confirmation:
+                cell.update(text=name,real40_status='По справочнику',
+                            real40_confirmation=confirmation,real40_review=False,
+                            text_review_required=False,text_review_reasons=[])
+                cell.pop('real40_suggestion',None)
+                return cell
         # A close numeric sibling is not a reason to lose the spelling
         # shared by both references. Keep the observed code and require review.
         if (not unique and competing_number(name,matches[1][2])
