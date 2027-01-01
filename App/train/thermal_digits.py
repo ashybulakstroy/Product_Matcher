@@ -90,6 +90,38 @@ def stress_test(samples,w):
     print(len(truth),'cnn',sum(cnn==truth),'masked',sum(ranks==truth),'agree',sum(cnn==ranks),'agree right',sum((cnn==ranks)&(cnn==truth)))
 
 
+def train_footer(samples, out):
+    """Train a footer-only digit recognizer on pre-split, verified crops."""
+    from App.ocr.thermal_digits import total_patches
+    torch.manual_seed(38)
+    torch.set_num_threads(4)
+    rng = np.random.default_rng(38)
+    groups = [[] for _ in range(10)]
+    for text, image in samples:
+        patches = total_patches(image)
+        if patches is None or len(text) != len(patches):
+            continue
+        for digit, patch in zip(text, patches):
+            groups[int(digit)].append(patch)
+    if not all(groups):
+        raise ValueError('Need all ten footer digits')
+    model = nn.Sequential(nn.Flatten(), nn.Linear(520,64), nn.ReLU(), nn.Linear(64,10))
+    opt = torch.optim.Adam(model.parameters(), lr=.003)
+    for step in range(600):
+        labels = rng.integers(0,10,80)
+        x = torch.tensor(np.stack([groups[d][rng.integers(len(groups[d]))] for d in labels]))[:,None]
+        affine = torch.eye(2,3).repeat(len(x),1,1) + torch.randn(len(x),2,3)*.045
+        grid = nn.functional.affine_grid(affine,x.shape,align_corners=False)
+        x = nn.functional.grid_sample(x,grid,align_corners=False)
+        if step%3 == 0:
+            x = nn.functional.avg_pool2d(x,3,1,1)
+        loss = nn.functional.cross_entropy(model(x+torch.randn_like(x)*.04),torch.tensor(labels,dtype=torch.long))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    np.savez_compressed(out, **{k:v.detach().numpy() for k,v in model.state_dict().items()})
+
+
 def train(source,out):
     torch.manual_seed(38)
     torch.set_num_threads(4)

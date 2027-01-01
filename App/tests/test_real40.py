@@ -21,6 +21,59 @@ def test_concurrent_inference_keeps_audit_local(monkeypatch):
     assert results==[(['A'],[.95],{'A'}),(['B'],[.95],{'B'})]
 
 
+@pytest.mark.parametrize("bits,expected", [
+    ([], []), ([False], []), ([True], [(0, 1)]),
+    ([True, False, True, True], [(0, 1), (2, 4)]),
+    ([False, True, True, False], [(1, 3)]),
+])
+def test_ink_runs_at_crop_edges(bits, expected):
+    import numpy as np
+    from App.ocr.text_selective import _runs
+    assert _runs(np.array(bits, dtype=bool)) == expected
+
+
+def test_real40_gray_and_color_decode_identically():
+    import cv2
+    import numpy as np
+    color = np.random.default_rng(13).integers(0, 256, (25, 80, 3), dtype=np.uint8)
+    gray = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
+    model = Mock()
+    model.run.return_value = [np.eye(3, dtype=np.float32)[[1,1,0,1,2,2]].T[None,:,None,:]]
+    for image in (color, gray):
+        assert real40.fast(model, ' AB', [image], [0], False) == ['AAB']
+    a, b = model.run.call_args_list
+    np.testing.assert_array_equal(a.args[1]['line'], b.args[1]['line'])
+
+
+def test_short_table_lane_defaults(monkeypatch):
+    from App.ocr import cell_mode
+    options = {}
+    monkeypatch.setattr(cell_mode, 'setting', options.get)
+    monkeypatch.setattr(cell_mode, 'positive_int', options.get)
+    assert [cell_mode._name_lane_count(n) for n in range(1, 6)] == [1, 2, 2, 2, 4]
+    options['OCR_REAL40_ENABLE'] = '0'
+    assert cell_mode._name_lane_count(4) == 4
+    options.update(OCR_REAL40_ENABLE='1', OCR_NAME_LANES=3)
+    assert cell_mode._name_lane_count(4) == 3
+    options['OCR_SPLIT_ROWS'] = '0'
+    assert cell_mode._name_lane_count(4) == 1
+
+
+def test_catalog_before_repeat_requires_unique_dimensions():
+    from App.ocr.receipt_lexicon import Lexicon
+    name = 'ГКЛ стена "Knauf" т.12,5мм (1,20х2,50=3м2)'
+    raw = name.replace('"Knauf', 'Кпаu')
+    cell = dict(real40_raw=raw, confidence=.91, text=raw)
+    lex = Lexicon([name])
+    assert not real40._catalog_before_repeat(dict(cell, real40_review=True), lex)
+    assert not real40._catalog_before_repeat(dict(cell, confidence=.8), lex)
+    other = name.replace('12,5', '12,6')
+    assert not real40._catalog_before_repeat(cell, Lexicon([other]))
+    assert not real40._catalog_before_repeat(cell, Lexicon([name, other]))
+    assert real40._catalog_before_repeat(cell, lex)
+    assert cell['text'] == name and cell['real40_raw'] == raw
+
+
 def test_segments_reuse_ink(monkeypatch):
     import numpy as np
     from App.ocr import text_selective

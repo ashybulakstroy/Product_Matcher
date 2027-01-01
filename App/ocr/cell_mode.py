@@ -13,6 +13,16 @@ NAME_LANES = ('table_names', 'extra_names', 'extra2_names', 'extra3_names')
 NUMERIC_LANES = ('table_numeric', 'extra_numeric')
 
 
+def _name_lane_count(count):
+    if count <= 1 or setting('OCR_SPLIT_ROWS', '1') != '1':
+        return 1
+    # On short tables Real40 shares the CPU with prices, footer and header.
+    # Keep any explicitly configured lane count and the long-table default.
+    short = count <= 4 and setting('OCR_REAL40_ENABLE', '1') == '1'
+    default = 2 if short else len(NAME_LANES)
+    return min(count, len(NAME_LANES), positive_int('OCR_NAME_LANES', default))
+
+
 def _balanced_groups(cells, lanes):
     """Distribute cells across lanes with roughly equal crop heights."""
     groups = {lane: [] for lane in lanes}
@@ -61,13 +71,9 @@ def read_columns(cells, cell_reader, *, batch_size=8):
                                error=stats.get('column_error'))
             return result, stats, timing
 
-    split_rows = setting('OCR_SPLIT_ROWS', '1') == '1'
-    name_count = 1
-    if split_rows and len(names) > 1:
-        name_count = min(len(names), len(NAME_LANES),
-                         max(1, positive_int('OCR_NAME_LANES', len(NAME_LANES))))
+    name_count = _name_lane_count(len(names))
     numeric_count = 1
-    if split_rows and len({cell.row_id for cell in numeric}) >= 5:
+    if len({cell.row_id for cell in numeric}) >= 5 and setting('OCR_SPLIT_ROWS', '1') == '1':
         numeric_count = 2
     groups, field_lanes = {}, {'names': [], 'numeric': []}
     for field, items, lanes in (

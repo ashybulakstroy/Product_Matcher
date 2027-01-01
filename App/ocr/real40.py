@@ -85,7 +85,7 @@ def restore(text):
 def fast(s,chars,lines,owners,context=True,audit=None,quality=None):
     inputs=[]
     for i,line in enumerate(lines):
-        gray=cv2.cvtColor(line,cv2.COLOR_BGR2GRAY)
+        gray=line if line.ndim==2 else cv2.cvtColor(line,cv2.COLOR_BGR2GRAY)
         h,w=gray.shape
         lo,hi,_,_=cv2.minMaxLoc(gray)
         active=np.flatnonzero(gray.min(0)<hi-.36*(hi-lo))
@@ -106,8 +106,8 @@ def fast(s,chars,lines,owners,context=True,audit=None,quality=None):
         logits=s.run(None,{'line':batch})[0][:,:,0,:]
         y=logits.argmax(1)
         for idx,(seq,(_,i,a)) in enumerate(zip(y,chunk)):
-            keep=(seq!=0)&(seq!=np.roll(seq,1))
-            keep[0]=seq[0]!=0
+            keep=seq!=0
+            keep[1:] &= seq[1:]!=seq[:-1]
             out[i]=''.join(chars[c] for c in seq[keep]).strip()
             if quality is not None:
                 z=logits[idx][:,keep]
@@ -174,12 +174,13 @@ def read_name(image,row_id,offset,audit=None):
     from .text_selective import segments,join
     from .experiment_rec_trace import record_rec
     start=perf_counter()
-    bands,_=segments(image)
+    gray=image if image.ndim==2 else cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+    bands,_=segments(gray)
     if not bands:
         return None
     lines=[image[a:b] for a,b in bands]
     if image.ndim==2:lines=[cv2.cvtColor(a,cv2.COLOR_GRAY2BGR) for a in lines]
-    parts,q,flags=infer(lines,audit)
+    parts,q,flags=infer([gray[a:b] for a,b in bands],audit)
     record_rec(model='real40',ms=(perf_counter()-start)*1000,image=lines)
     ox,oy=offset
     h,w=image.shape[:2]
@@ -483,6 +484,26 @@ def fast_catalog_route(primary,lex,image=None,views=None):
     return cell
 
 
+def _catalog_before_repeat(primary, lex):
+    """Require agreement between the constrained and unrestricted name searches."""
+    from .receipt_lexicon import signature, codes
+    raw = primary['real40_raw']
+    if primary.get('real40_review') or primary.get('confidence', 0) < .90:
+        return False
+    match = lex.constrained(raw)
+    if match.status != 'Предложение для проверки' or match.score < 94:
+        return False
+    if signature(raw) != signature(match.text) or codes(raw) != codes(match.text):
+        return False
+    ranked = lex.fast_candidates(raw)
+    if not ranked or ranked[0][2] != match.text or ranked[0][1] < .90:
+        return False
+    if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < .05:
+        return False
+    primary.update(text=match.text, real40_status='По справочнику', real40_confirmation='catalog')
+    return True
+
+
 def route(image,row_id,offset,legacy):
     from .receipt_lexicon import signature,shape
     audit=Check()
@@ -493,6 +514,12 @@ def route(image,row_id,offset,legacy):
         primary=None
     if primary and not primary.get('real40_retry'):
         if _lexicon and primary.get('real40_status')=='Предложение для проверки':
+            if setting('OCR_REAL40_FAST_CATALOG','1')=='1':
+                try:
+                    if _catalog_before_repeat(primary, _lexicon):
+                        return primary
+                except Exception:
+                    _log.exception('Catalog lookup failed, retaining alternate view')
             try:
                 result=confirm_reading(image,primary,primary,None,_lexicon)
                 if result and not result[2]:

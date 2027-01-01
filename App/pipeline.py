@@ -1624,7 +1624,10 @@ def _check_total_variants(variants, best, value, attempts, deferred=None):
             consecutive.clear()
         else:
             consecutive.append(cand_conf)
-        if deferred is not None and len(consecutive) >= 3 and max(consecutive[-3:]) > .85:
+        # A confident first repeat can wait for independent row arithmetic.
+        # After a missing or conflicting read retain the three-read rule.
+        first_pair = len(attempts) == 1 and len(consecutive) == 2
+        if deferred is not None and (first_pair or len(consecutive) >= 3) and max(consecutive[-3:]) > .85:
             # Resume this exact iterator only if the row sum fails verification.
             deferred.append(variants)
             break
@@ -1709,7 +1712,7 @@ def _short_boxed_total(image,polygon,bottom):
             engine._NAME_MODEL.reset(token)
     if result:
         result['tiny_box'] = True
-        result['attempts'][0]['model_id'] = model
+        result['attempts'][0]['model_id'] = result['lines'][0].get('model_id') or model
     return result
 
 
@@ -1733,7 +1736,20 @@ def read_boxed_total(image, polygon, bottom, *, deferred=None, tiny=False):
     with rec_scope(['receipt_total'], 'grid_boxed_total'):
         # The column includes the entire amount. A second ink crop can discard
         # the thousands group when a space or a shadow splits the digits.
-        line = read_line(crop)
+        line = None
+        if tiny and setting('OCR_INTEGER_CNN','1') == '1':
+            from .ocr.thermal_digits import read_total
+            from .ocr.experiment_rec_trace import record_rec
+            start = time.perf_counter()
+            try:
+                line = read_total(crop)
+            except Exception as exc:
+                report_issue(source='footer',operation='thermal_total',kind='model_exception',
+                             error=exc,fallback='tiny')
+            record_rec(model='footer_mlp', ms=(time.perf_counter()-start)*1000,
+                       image=crop, success=line is not None)
+        if line is None:
+            line = read_line(crop)
     if not line or line['confidence'] < (.92 if tiny else .65):
         return None
     value = number(line['text'])

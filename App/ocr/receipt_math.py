@@ -3,8 +3,7 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 import re
 
 CENT = Decimal(".01")
-# A VAT difference below one tenge is a legal rounding deviation for this
-# receipt format.  0.99 is the largest representable value strictly below 1 ₸.
+# Inclusive application tolerance, applied before display rounding.
 VAT_TOLERANCE = Decimal("0.99")
 
 
@@ -33,29 +32,18 @@ def verify_vat(rows,taxable_base,actual_tax,parse_number,default_rate="16"):
     if any(row.get("invalid_fields") for row in rows if row["kind"] in {"product","service","tax"}):
         result.update(status="incomplete",reason="Не все количества и цены прочитаны для проверки НДС")
         return result
-    # Torgsoft often prints VAT as an integer amount in quantity × unit price 1.
-    # Match that displayed precision rather than treating omitted cents as an
-    # OCR error. Explicit decimals keep the corresponding stricter precision.
-    precisions = []
-    for row in taxes:
-        quantity = parse_number(row["cells"]["quantity"]["text"])
-        price = parse_number(row["cells"]["price"]["text"])
-        value = quantity if price==1 else price if quantity==1 else quantity*price
-        precisions.append(min(2,max(0,-value.as_tuple().exponent)))
-    quantum = Decimal(1).scaleb(-max(precisions))
     with localcontext() as context:
         context.prec = 60
         unrounded = taxable_base*rate/100
-        expected = unrounded.quantize(quantum,rounding=ROUND_HALF_UP)
-        difference = actual_tax-expected
-    within_tolerance = abs(difference) <= VAT_TOLERANCE
-    result.update(status="match" if within_tolerance else "mismatch",expected_tax=amount(expected),difference=amount(difference),
+        difference = actual_tax - unrounded
+        within_tolerance = abs(difference) <= VAT_TOLERANCE
+    result.update(status="match" if within_tolerance else "mismatch",expected_tax=amount(unrounded),difference=amount(difference),
                   tolerance=amount(VAT_TOLERANCE),within_tolerance=within_tolerance,
-                  unrounded_tax=format(unrounded,"f"),rounding_quantum=format(quantum,"f"))
+                  unrounded_tax=format(unrounded,"f"),rounding_quantum=format(CENT,"f"))
     if difference:
         if within_tolerance:
-            result["reason"] = (f"НДС по строкам {amount(actual_tax)}, ожидается {amount(expected)} "
-                                f"при ставке {rate}%; разница {amount(difference)} ₸ в пределах допуска менее 1 ₸")
+            result["reason"] = (f"НДС по строкам {amount(actual_tax)}, ожидается {amount(unrounded)} "
+                                f"при ставке {rate}%, разница {amount(difference)} ₸ в пределах допуска {amount(VAT_TOLERANCE)} ₸")
         else:
-            result["reason"] = f"НДС по строкам {amount(actual_tax)}, ожидается {amount(expected)} при ставке {rate}%"
+            result["reason"] = f"НДС по строкам {amount(actual_tax)}, ожидается {amount(unrounded)} при ставке {rate}%"
     return result

@@ -1,6 +1,7 @@
 """Name-only experimental REC routing. No changes to numeric fields."""
 from App.ocr.performance_deep.live_capture import timed as _deep_timed
 import re
+from statistics import median
 from hashlib import blake2b
 from time import perf_counter
 import cv2
@@ -17,18 +18,29 @@ def ink(image):
     return mask
 
 
+def _runs(mask):
+    """Half-open runs of true rows, including runs touching either edge."""
+    if not mask.size:
+        return []
+    edges = (np.flatnonzero(mask[1:] != mask[:-1]) + 1).tolist()
+    if mask[0]:
+        edges.insert(0, 0)
+    if mask[-1]:
+        edges.append(len(mask))
+    return list(zip(edges[::2], edges[1::2]))
+
+
 @_deep_timed("ocr", "App/ocr/text_selective.py:segments_v1")
 def segments_v1(image, density=None):
     if image is None or not image.size: return [], 'empty'
     h,w=image.shape[:2]
     if density is None:density=np.count_nonzero(ink(image),axis=1)
     active=density>=max(2,w*.015)
-    edges=np.diff(np.r_[False,active,False].astype(np.int8))
-    raw=[(int(a),int(b)) for a,b in zip(np.flatnonzero(edges==1),np.flatnonzero(edges==-1))]
+    raw=_runs(active)
     # Scale from observed ink runs, never absolute cell height.
     heights=[b-a for a,b in raw if b-a>=3]
     if not heights: return [], 'uncertain'
-    glyph=float(np.median(heights)); merged=[]
+    glyph=float(median(heights)); merged=[]
     for a,b in raw:
         if merged and a-merged[-1][1]<=max(1,int(glyph*.10)):
             merged[-1]=(merged[-1][0],b)
@@ -53,10 +65,9 @@ def segments(image):
     # Detect two strong ink cores separated by a deep valley inside a merged band.
     peak=float(density.max())
     strong=density>=max(3,peak*.25)
-    edges=np.diff(np.r_[False,strong,False].astype(np.int8))
-    cores=[(int(a),int(b)) for a,b in zip(np.flatnonzero(edges==1),np.flatnonzero(edges==-1)) if b-a>=4]
+    cores=[(a,b) for a,b in _runs(strong) if b-a>=4]
     if not cores:return bands,state
-    glyph=float(np.median([b-a for a,b in cores])); out=[]
+    glyph=float(median([b-a for a,b in cores])); out=[]
     for a,b in bands:
         inside=[(x,y) for x,y in cores if x>=a and y<=b]
         cuts=[]

@@ -110,11 +110,15 @@ def plain_digits(image, *, strict=False):
     for x,y,w,h,area in sorted(components,key=lambda c:c[0]):
         if h<8 or w<2 or area<12 or w>h or not x or not y or x+w>=ink.shape[1] or y+h>=ink.shape[0]:
             continue
-        width=max(3,min(18,round(24*w/h)))
-        patch=np.zeros((26,20),np.float32)
-        left=(20-width)//2
-        patch[1:25,left:left+width]=cv2.resize(ink[y:y+h,x:x+w],(width,24))/255
-        yield x,patch
+        yield x, _digit_patch(ink, x, y, w, h)
+
+
+def _digit_patch(ink, x, y, w, h):
+    width=max(3,min(18,round(24*w/h)))
+    patch=np.zeros((26,20),np.float32)
+    left=(20-width)//2
+    patch[1:25,left:left+width]=cv2.resize(ink[y:y+h,x:x+w],(width,24))/255
+    return patch
 
 
 def read_integers(images):
@@ -135,6 +139,68 @@ def read_integers(images):
         if confidence >= .995:
             results[key] = (''.join(map(str, digits.argmax(axis=1))), confidence)
     return results
+
+
+def total_patches(image):
+    """Extract digits only when both decimal places and the tenge sign are visible."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+    height, width = ink.shape
+    # Exclude grid fragments confined to the perimeter. Keep interior punctuation.
+    margin = max(1, height // 12)
+    parts = sorted((x,y,w,h) for x,y,w,h,area in cv2.connectedComponentsWithStats(ink)[2][1:]
+                   if y+h > margin and y < height-margin and x+w > margin and x < width-margin
+                   and not (h >= height*.85 and w <= height*.15 and (x==0 or x+w==width)))
+    if not 5 <= len(parts) <= 13:
+        return None
+    integer, comma, cents, currency = parts[:-4], parts[-4], parts[-3:-1], parts[-1]
+    x,y,w,h = currency
+    cents_right = cents[-1][0] + cents[-1][2]
+    if h < 10 or not .5*h <= w <= h or x - cents_right < .25*h:
+        return None
+    # A digit-only classifier otherwise interprets the currency sign as 1.
+    sign = ink[y:y+h,x:x+w]
+    if np.count_nonzero(sign[:h//3]) < .7*w*(h//3) or np.count_nonzero(sign[h//2:]) > .45*w*(h-h//2):
+        return None
+    _,cy,cw,ch = comma
+    if not (cy >= y+.6*h and 1 <= cw <= .35*h and 1 <= ch <= .5*h):
+        return None
+    if any(a[0]+a[2] > b[0] for a,b in zip(parts,parts[1:])):
+        return None
+    digits = integer + cents
+    if any(left == 0 or top == 0 or top+dh >= height or not 2 <= dw <= dh
+           or abs(top-y) > .2*h or abs(dh-h) > .2*h for left,top,dw,dh in digits):
+        return None
+    return np.stack([_digit_patch(ink, *box) for box in digits])
+
+
+@lru_cache(maxsize=1)
+def footer_weights():
+    with np.load(Path(__file__).with_name('footer_weights.npz'), allow_pickle=False) as weights:
+        return dict(weights)
+
+
+def footer_probs(patches, weights):
+    x = patches.reshape(len(patches), 520)
+    for layer in ('1', '3'):
+        x = cv2.gemm(x, weights[layer+'.weight'], 1, None, 0, flags=cv2.GEMM_2_T)
+        x += weights[layer+'.bias']
+        if layer == '1':
+            np.maximum(x, 0, out=x)
+    p = np.exp(x - x.max(axis=1,keepdims=True))
+    return p / p.sum(axis=1,keepdims=True)
+
+
+def read_total(image):
+    patches = total_patches(image)
+    if patches is None:
+        return None
+    probs = footer_probs(patches, footer_weights())
+    confidence = float(probs.max(1).min())
+    digits = ''.join(map(str, probs.argmax(1)))
+    if not confidence >= .995 or (len(digits)>3 and digits.startswith('0')):
+        return None
+    return dict(text=digits[:-2]+','+digits[-2:], confidence=confidence, model_id='footer_mlp')
 
 
 def read_ordinal(image):
