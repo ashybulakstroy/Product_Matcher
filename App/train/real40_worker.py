@@ -83,6 +83,19 @@ def eligible(before,after):
             and after['ms']<=max(5,before['ms']))
 
 
+def mine_errors(session, train, chars):
+    """Only resample labelled training lines. Never infer targets from OCR."""
+    errors = []
+    for start in range(0, len(train), 32):
+        batch = train[start:start+32]
+        readings = real40.fast(session, chars, [img for img,_ in batch], list(range(len(batch))))
+        for index, ((_,ids), text) in enumerate(zip(batch, readings), start):
+            label = ''.join(chars[i] for i in ids)
+            if label != text:
+                errors.append((index, critical_key(label) != critical_key(text)))
+    return dict(errors)
+
+
 def main(db,source,dest):
     torch.set_num_threads(4)
     torch.set_num_interop_threads(1)
@@ -92,14 +105,17 @@ def main(db,source,dest):
     chars=json.loads((real40.BASE/'chars.json').read_text())
     train,control=[],[]
     photos=set()
+    replay=[]
     with sqlite3.connect(db) as conn:
+        if conn.execute("SELECT photo FROM labels WHERE role='control' INTERSECT SELECT photo FROM labels WHERE role!='control'").fetchone():
+            raise ValueError('Control photo also used for training')
         for photo,role,blob,label in conn.execute('SELECT photo,role,image,label FROM labels ORDER BY photo,line'):
             image=cv2.imdecode(np.frombuffer(blob,np.uint8),cv2.IMREAD_COLOR)
             if role=='control':
                 control.append((image,label))
             else:
                 photos.add(photo)
-                train.append((image,[chars.index(c) for c in label]))
+                (replay if role=='replay' else train).append((image,[chars.index(c) for c in label]))
     assert train and control
     model=build(len(chars))
     model.load_state_dict(torch.load(source/'real.pt',map_location='cpu',weights_only=True))
@@ -108,12 +124,19 @@ def main(db,source,dest):
     optimizer=torch.optim.AdamW(model[15:].parameters(),lr=.000008)
     validation=ValidationSession(model)
     baseline=evaluate(validation,control,chars)
+    errors=mine_errors(validation,train,chars)
+    hard=[train[i] for i in errors]
+    weights=[2 if critical else 1 for critical in errors.values()]
     best=None
     best_key=None
     for epoch in range(16):
-        random.shuffle(train)
-        for pos in range(0,len(train),8):
-            batch=train[pos:pos+8]
+        epoch_data=train.copy()
+        if hard:
+            epoch_data.extend(random.choices(hard,weights=weights,k=min(len(hard),max(1,len(train)//3))))
+        epoch_data.extend(random.sample(replay,min(len(replay),len(epoch_data))))
+        random.shuffle(epoch_data)
+        for pos in range(0,len(epoch_data),8):
+            batch=epoch_data[pos:pos+8]
             arrays=[prepare(img) for img,_ in batch]
             width=((max(a.shape[1] for a in arrays)+15)//16)*16
             inputs=np.zeros((len(batch),1,40,width),np.float32)
@@ -143,7 +166,8 @@ def main(db,source,dest):
     meta=json.loads((source/'train.json').read_text()) if (source/'train.json').exists() else {}
     meta.update(photos=sorted(photos.union(meta.get('photos',[]))),updated_lines=len(train))
     (dest/'train.json').write_text(json.dumps(meta))
-    print(json.dumps(dict(before=before,after=after,accepted=accepted)))
+    print(json.dumps(dict(before=before,after=after,accepted=accepted,hard_lines=len(hard),
+                          replay_lines=len(replay),eligible_epoch=best is not None)))
 
 
 if __name__=='__main__':

@@ -1288,10 +1288,16 @@ def _process_route_body(data, profile, job_dir, rectify):
             # Give those cells the remaining E5 budget before the final solve.
             e5_seen = {(d['row_id'], d['column_id']) for d in e5_result['details']}
             e5_seen.update((d['row_id'],d['column_id']) for d in fast_e5.get('details',[]))
+            # Earlier OCR punctuation can remain in the candidate book after
+            # Thermal CNN, templates and receipt arithmetic validated the repair.
+            excluded = e5_seen.copy()
+            if numeric_matrix['status'] == 'unique_math_match':
+                excluded.update(confirmed_v5)
+                if not numeric_matrix.get('review_required') and not numeric_matrix.get('recommended_changes'):
+                    excluded.update(thermal_keys)
             try:
                 late_e5 = recover_with_tesseract(
-                    rows, crop_map, {}, book=book, exclude_keys=e5_seen.union(
-                        confirmed_v5 if numeric_matrix['status']=='unique_math_match' else ()),
+                    rows, crop_map, {}, book=book, exclude_keys=excluded,
                     max_cells=max(0, 3-len(e5_seen)), accept_invalid=False)
             except Exception as exc:
                 _grid_diag.caught(locals(), 'App/pipeline.py:_process_route_body:L1127')

@@ -156,7 +156,11 @@ def set_catalog(entries):
     global _lexicon
     from .receipt_lexicon import Lexicon
     if enabled():
-        _lexicon=Lexicon(e['name'] for e in entries if e.get('name'))
+        from .product_evidence import build_fragments
+        lex=Lexicon(e['name'] for e in entries if e.get('name'))
+        if setting('OCR_NAME_FRAGMENTS','1')=='1':
+            lex.fragments=build_fragments(lex.keys)
+        _lexicon=lex
 
 
 def infer(lines,audit=None):
@@ -504,6 +508,38 @@ def _catalog_before_repeat(primary, lex):
     return True
 
 
+def _digit_before_backup(primary, audit, lex):
+    """A single flagged digit, read again from its own image coordinates."""
+    from .receipt_lexicon import codes, shape, unroll
+    raw=primary['real40_raw']
+    if not audit.flags or len(audit.entries)!=len(re.findall(r'\d',raw)):
+        return None
+    flagged=[v for values in audit.flags.values() for v in values]
+    if len(flagged)!=1 or flagged[0].get('embedded'):
+        return None
+    flag=flagged[0]
+    if not flag.get('second','').isdigit() or flag['second']==flag['char'] or flag.get('score',0)<.90:
+        return None
+    ordered=sorted(audit.entries,key=lambda e:e['line'])
+    index=next(i for i,e in enumerate(ordered) if e is flag)
+    pos=list(re.finditer(r'\d',raw))[index].start()
+    corrected=raw[:pos]+flag['second']+raw[pos+1:]
+    if codes(raw)!=codes(corrected) or lex.direct.get(shape(raw)) or lex.direct.get(shape(unroll(raw))):
+        return None
+    exact=lex.constrained(corrected)
+    if exact.score!=100 or exact.status!='Совпало написание':
+        return None
+    checks,ok=disputed_digits(audit,raw,corrected)
+    if not ok or len(checks)!=1 or checks[0]['votes']!=5 or checks[0]['confidence']<.97:
+        return None
+    # Preserve review for a number changed by OCR, even with a catalog hit.
+    cell=dict(primary,text=exact.text,real40_confirmation='digit_crop',
+              real40_digit_checks=checks,real40_review=True,text_review_required=True,
+              text_review_reasons=['real40_digit_crop'])
+    cell.pop('real40_retry',None)
+    return cell
+
+
 def route(image,row_id,offset,legacy):
     from .receipt_lexicon import signature,shape
     audit=Check()
@@ -531,7 +567,22 @@ def route(image,row_id,offset,legacy):
     views={}
     if primary and _lexicon and image is not None and setting('OCR_REAL40_FAST_CATALOG','1')=='1':
         try:
+            if audit.flags and setting('OCR_LOCAL_DIGIT_CHECK','1')=='1':
+                digit=_digit_before_backup(primary,audit,_lexicon)
+                if digit:
+                    return digit
             fast_result=fast_catalog_route(primary,_lexicon,image,views)
+            if (not primary.get('real40_review') and primary.get('confidence',0)>=.80
+                    and all(b.get('text') for b in primary.get('blocks',[]))
+                    and (not fast_result or fast_result.get('real40_review'))
+                    and hasattr(_lexicon,'fragments') and setting('OCR_NAME_FRAGMENTS','1')=='1'):
+                from .product_evidence import fragment_match
+                name=fragment_match(primary['real40_raw'],_lexicon)
+                if name:
+                    cell=dict(primary,text=name,real40_confirmation='fragments',
+                              real40_status='По справочнику')
+                    cell.pop('real40_retry',None)
+                    return cell
             if fast_result:return fast_result
         except Exception:
             _log.exception('Fast catalog check failed, using backup')
